@@ -15,6 +15,16 @@ extension Notification.Name {
     static let terminalSessionMountDidMove = Notification.Name(
         "FinderAI.terminalSessionMountDidMove"
     )
+    /// ドロワーで前に出ているセッションが替わったとき、そのドロワーが送る。
+    /// 横目の窓は、手前の窓で選んでいる Claude のタブの写しを出すのでこれを聞く。
+    static let terminalActiveSessionDidChange = Notification.Name(
+        "FinderAI.terminalActiveSessionDidChange"
+    )
+    /// タブの右クリックで「横目の窓に出す」を選んだ。userInfo の `focus` に
+    /// そのタブの `YokomeFocus` が入る。
+    static let yokomeWindowRequested = Notification.Name(
+        "FinderAI.yokomeWindowRequested"
+    )
 }
 
 @MainActor
