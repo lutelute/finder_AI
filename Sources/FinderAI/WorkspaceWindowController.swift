@@ -421,6 +421,11 @@ extension WorkspaceWindowController: NSSplitViewDelegate {
         terminal.handOffActiveSession()
     }
 
+    /// 横目の窓が出す写しの手がかり。ドロワーで選んでいるのが Claude のタブのときだけ。
+    var yokomeFocus: YokomeFocus? {
+        terminal.yokomeFocus
+    }
+
     /// ⌃⌘B。いま見ているClaudeのセッションが開いたページの、Webブラウザのウインドウを
     /// 前に出す（振り分けはweb-shitei）。
     @objc func bringBrowserWindow() {

@@ -73,7 +73,12 @@ final class DrawerContentViewController: NSViewController {
     /// strip shows all of it.
     private var directoryURL: URL?
     private var visibleSessions: [any ManagedTerminalSession] = []
-    private var activeSession: (any ManagedTerminalSession)?
+    private var activeSession: (any ManagedTerminalSession)? {
+        didSet {
+            guard oldValue?.id != activeSession?.id else { return }
+            NotificationCenter.default.post(name: .terminalActiveSessionDidChange, object: self)
+        }
+    }
     /// 出ている中身を、使う人が自分で選んだか（開始ボタン・＋・タブ・巡回）。
     /// フォルダに着いて前へ出ただけのもの、復元で出ただけのものはfalse。
     /// フォルダ移動でShellが付いてくる（cdする）のはtrueのときだけ——たまたま
@@ -1451,6 +1456,13 @@ final class DrawerContentViewController: NSViewController {
                 action: #selector(openSessionDirectoryFromMenu(_:))
             ))
         }
+        // yokome（Claude Code の mod）の要約を、端末の外の小窓で見る。
+        if Self.yokomeFocus(of: session) != nil {
+            menu.addItem(item(
+                "横目の窓に出す",
+                action: #selector(showYokomeFromMenu(_:))
+            ))
+        }
         // Claudeが開いたアーティファクトや確認画面の窓。振り分けはweb-shiteiが
         // していて、入っていなければ項目ごと出さない。
         if canBringBrowserWindow(of: session) {
@@ -1633,6 +1645,30 @@ final class DrawerContentViewController: NSViewController {
     }
 
     // MARK: - Webブラウザのウインドウ（web-shitei）
+
+    /// 横目の窓が、いま選んでいる Claude のタブの写しを探す手がかり。
+    /// Claude 以外のタブ（Shell・Codex…）では nil。
+    var yokomeFocus: YokomeFocus? {
+        activeSession.flatMap(Self.yokomeFocus(of:))
+    }
+
+    static func yokomeFocus(of session: any ManagedTerminalSession) -> YokomeFocus? {
+        guard session.kind == .claude else { return nil }
+        return YokomeFocus(
+            directoryPath: session.directoryURL.path,
+            tmuxSessionName: session.persistence?.sessionName
+        )
+    }
+
+    @objc private func showYokomeFromMenu(_ sender: NSMenuItem) {
+        guard let session = session(from: sender),
+              let focus = Self.yokomeFocus(of: session) else { return }
+        NotificationCenter.default.post(
+            name: .yokomeWindowRequested,
+            object: self,
+            userInfo: ["focus": focus]
+        )
+    }
 
     /// Claudeのセッションだけ。web-shiteiが振り分けるのはClaude Codeが開くページで、
     /// シェルやCodexから開いたページは振り分けの外にある。

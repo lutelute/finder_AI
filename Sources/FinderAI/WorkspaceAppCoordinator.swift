@@ -13,6 +13,14 @@ final class WorkspaceAppCoordinator {
     private var lastCapturedSnapshot: WorkspaceRestorationSnapshot?
     private var sessionsPanel: TerminalSessionsPanelController?
     private var windowsPanel: WorkspaceWindowsPanelController?
+    /// 横目の窓（yokome の要約）。起動から見張り、選んでいる Claude のタブに
+    /// 写しが来たら自分で出る。アプリ全体で1つ。
+    private lazy var yokomeWindow: YokomeWindowController = {
+        let controller = YokomeWindowController()
+        controller.focusProvider = { [weak self] in self?.frontmostWindow?.yokomeFocus }
+        controller.anchorWindowProvider = { [weak self] in self?.frontmostWindow?.window }
+        return controller
+    }()
     private var settingsWindow: SettingsWindowController?
     /// 画面の縁のタブ。ウインドウに属さないので、セッション同様アプリ全体で1つ。
     private lazy var edgeTabs: EdgeTabsController = {
@@ -116,6 +124,8 @@ final class WorkspaceAppCoordinator {
         edgeTabs.reload()
         restoreLastDirectory()
         refreshInstallationIndicator()
+        // 見張りを始めるだけ。窓は写しが来るまで出ない。
+        _ = yokomeWindow
 
         NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification,
@@ -510,6 +520,11 @@ final class WorkspaceAppCoordinator {
             sessionsPanel = panel
         }
         sessionsPanel?.show()
+    }
+
+    /// ⌃⌘Y。横目の窓を出す・閉じる。
+    @objc func toggleYokomeWindow() {
+        yokomeWindow.toggle()
     }
 
     /// 開いているウインドウの一覧。何十枚も開くので、ウインドウメニューの並び
@@ -1158,6 +1173,16 @@ final class WorkspaceAppCoordinator {
         browserWindow.keyEquivalentModifierMask = [.command, .control]
         browserWindow.isHidden = !BrowserWindowLauncher().isAvailable
         viewMenu.addItem(browserWindow)
+        // yokome（Claude Code の mod）の要約を、端末の外の小窓で見る。⌘Yはクイック
+        // ルックなので、同じ⌃⌘の組に置く。
+        let yokome = NSMenuItem(
+            title: "横目の窓（yokome）",
+            action: #selector(WorkspaceAppCoordinator.toggleYokomeWindow),
+            keyEquivalent: "y"
+        )
+        yokome.keyEquivalentModifierMask = [.command, .control]
+        yokome.target = coordinator
+        viewMenu.addItem(yokome)
         // 永続化と出力ログのトグルは設定ウインドウ（⌘,）にある。メニューに残すのは
         // 動作だけで、状態の置き場にはしない。
         // ⌥⌘Tではなく⌘⇧T。⌥⌘TはmacOSが「ツールバーを表示/隠す」用に押さえて
