@@ -61,9 +61,9 @@ final class EdgeTabButton: NSView {
         self.edge = edge
         super.init(frame: .zero)
         wantsLayer = true
-        appearance = NSAppearance(named: .darkAqua)
 
-        iconView.image = NSWorkspace.shared.icon(forFile: url.path)
+        iconView.image = WorkspaceIconProvider.shared.coloredFolderIcon(for: url)
+            ?? NSWorkspace.shared.icon(forFile: url.path)
         iconView.imageScaling = .scaleProportionallyUpOrDown
 
         nameLabel.stringValue = url.lastPathComponent

@@ -28,6 +28,15 @@ public struct WorkspaceItem: Equatable, Sendable, Identifiable {
     public let cloudStatus: WorkspaceCloudStatus
     /// 再帰検索時だけ、検索起点からの相対パスを持つ。通常一覧ではnil。
     public let relativePath: String?
+    /// macOS 標準の Finder カラータグに対応する色。フォルダならフォルダアイコン自体をこの色で描く。
+    public let folderColor: WorkspaceFolderColor?
+    /// `.app` や `.xcodeproj` のようなバンドル（パッケージ）かどうか。パッケージは固有アイコンを守る。
+    public let isPackage: Bool
+
+    /// フォルダアイコンに色を塗ってよい通常のフォルダか（パッケージではないディレクトリ）。
+    public var isColorableFolder: Bool {
+        isDirectory && !isPackage
+    }
 
     public init(
         url: URL,
@@ -38,7 +47,9 @@ public struct WorkspaceItem: Equatable, Sendable, Identifiable {
         modifiedAt: Date?,
         typeDescription: String?,
         cloudStatus: WorkspaceCloudStatus = .none,
-        relativePath: String? = nil
+        relativePath: String? = nil,
+        folderColor: WorkspaceFolderColor? = nil,
+        isPackage: Bool = false
     ) {
         self.url = url.standardizedFileURL
         self.name = name
@@ -49,6 +60,8 @@ public struct WorkspaceItem: Equatable, Sendable, Identifiable {
         self.typeDescription = typeDescription
         self.cloudStatus = cloudStatus
         self.relativePath = relativePath
+        self.folderColor = folderColor
+        self.isPackage = isPackage
     }
 
     /// The same item with its badge filled in, for the after-the-fact cloud pass.
@@ -62,7 +75,26 @@ public struct WorkspaceItem: Equatable, Sendable, Identifiable {
             modifiedAt: modifiedAt,
             typeDescription: typeDescription,
             cloudStatus: status,
-            relativePath: relativePath
+            relativePath: relativePath,
+            folderColor: folderColor,
+            isPackage: isPackage
+        )
+    }
+
+    /// フォルダの色を書き換えた直後の表示更新用コピー。
+    public func withFolderColor(_ color: WorkspaceFolderColor?) -> WorkspaceItem {
+        WorkspaceItem(
+            url: url,
+            name: name,
+            isDirectory: isDirectory,
+            isHidden: isHidden,
+            fileSize: fileSize,
+            modifiedAt: modifiedAt,
+            typeDescription: typeDescription,
+            cloudStatus: cloudStatus,
+            relativePath: relativePath,
+            folderColor: color,
+            isPackage: isPackage
         )
     }
 }
@@ -82,10 +114,12 @@ public enum WorkspaceDirectoryListing {
     /// see `cloudStatuses(for:)` for why they are resolved separately.
     private static let listingKeys: [URLResourceKey] = [
         .isDirectoryKey,
+        .isPackageKey,
         .isSymbolicLinkKey,
         .isHiddenKey,
         .fileSizeKey,
-        .contentModificationDateKey
+        .contentModificationDateKey,
+        .labelNumberKey
     ]
 
     /// フォルダを指すシンボリックリンクはフォルダとして扱う（Finderと同じ）。
@@ -167,7 +201,9 @@ public enum WorkspaceDirectoryListing {
                 fileSize: values?.fileSize.map(Int64.init),
                 modifiedAt: values?.contentModificationDate,
                 typeDescription: typeDescription(for: value, isDirectory: isDirectory),
-                relativePath: relative
+                relativePath: relative,
+                folderColor: WorkspaceFolderColor(labelNumber: values?.labelNumber),
+                isPackage: values?.isPackage ?? false
             ))
         }
         try Task.checkCancellation()
@@ -229,7 +265,9 @@ public enum WorkspaceDirectoryListing {
                     isHidden: values?.isHidden ?? url.lastPathComponent.hasPrefix("."),
                     fileSize: values?.fileSize.map(Int64.init),
                     modifiedAt: values?.contentModificationDate,
-                    typeDescription: Self.typeDescription(for: url, isDirectory: isDirectory)
+                    typeDescription: Self.typeDescription(for: url, isDirectory: isDirectory),
+                    folderColor: WorkspaceFolderColor(labelNumber: values?.labelNumber),
+                    isPackage: values?.isPackage ?? false
                 )
             )
         }

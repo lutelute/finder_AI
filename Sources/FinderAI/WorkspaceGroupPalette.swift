@@ -38,11 +38,16 @@ enum WorkspaceGroupPalette {
         }
     }
 
-    /// グループごとの色。定義順で決まるので、グループを並べ替えない限り同じ色が続く。
+    /// グループごとの色。ユーザーが色を選んでいればそれを優先し、未指定なら定義順の既定色を配る。
     static func colors(for groups: WorkspaceItemGroups?) -> [String: NSColor] {
         var assigned: [String: NSColor] = [:]
-        for (index, group) in (groups?.groups ?? []).enumerated() {
-            assigned[group.name] = colors[index % colors.count]
+        guard let groups else { return assigned }
+        for (index, group) in groups.groups.enumerated() {
+            if let explicit = groups.effectiveColor(of: group.name) {
+                assigned[group.name] = WorkspaceFolderColorPalette.swatchColor(for: explicit)
+            } else {
+                assigned[group.name] = colors[index % colors.count]
+            }
         }
         return assigned
     }

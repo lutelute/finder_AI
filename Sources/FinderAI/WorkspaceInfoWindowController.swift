@@ -14,6 +14,8 @@ final class WorkspaceInfoWindowController: NSWindowController {
     private let url: URL
     private let sizeLabel = NSTextField(labelWithString: "計算中…")
     private var sizeTask: Task<Void, Never>?
+    private let themePainter = ThemedLayerPainter()
+    private nonisolated(unsafe) var appearanceObserver: (any NSObjectProtocol)?
 
     /// One panel per file, so ⌘I twice brings the same one forward instead of
     /// stacking duplicates.
@@ -43,10 +45,32 @@ final class WorkspaceInfoWindowController: NSWindowController {
         )
         window.title = "\(self.url.lastPathComponent) の情報"
         window.isReleasedWhenClosed = false
+        window.appearance = WorkspacePreferences().browserAppearance.nsAppearance
 
         super.init(window: window)
         window.delegate = self
         window.contentView = makeContent()
+        appearanceObserver = NotificationCenter.default.addObserver(
+            forName: .workspaceAppearanceDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyAppearance() }
+        }
+    }
+
+    deinit {
+        if let appearanceObserver {
+            NotificationCenter.default.removeObserver(appearanceObserver)
+        }
+    }
+
+    private func applyAppearance() {
+        let wanted = WorkspacePreferences().browserAppearance.nsAppearance
+        window?.appearance = wanted
+        window?.contentView?.appearance = wanted
+        themePainter.appearance = wanted
+        themePainter.repaint()
     }
 
     required init?(coder: NSCoder) {
@@ -60,7 +84,8 @@ final class WorkspaceInfoWindowController: NSWindowController {
         ])
         let isDirectory = values?.isDirectory ?? url.hasDirectoryPath
 
-        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        let icon = WorkspaceIconProvider.shared.coloredFolderIcon(for: url)
+            ?? NSWorkspace.shared.icon(forFile: url.path)
         icon.size = NSSize(width: 64, height: 64)
         let iconView = NSImageView(image: icon)
 
@@ -98,11 +123,11 @@ final class WorkspaceInfoWindowController: NSWindowController {
         stack.spacing = 12
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 16, bottom: 18, right: 16)
 
-        let root = NSView()
-        root.wantsLayer = true
-        root.effectiveAppearance.performAsCurrentDrawingAppearance {
-            root.layer?.backgroundColor = IntegratedPanelTheme.background.cgColor
-        }
+        let root = ThemedRootView()
+        root.appearance = WorkspacePreferences().browserAppearance.nsAppearance
+        themePainter.appearance = root.appearance
+        root.onAppearanceChanged = { [weak self] in self?.themePainter.repaint() }
+        themePainter.register(root) { IntegratedPanelTheme.background }
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         NSLayoutConstraint.activate([

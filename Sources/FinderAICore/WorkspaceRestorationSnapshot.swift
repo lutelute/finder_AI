@@ -27,21 +27,32 @@ public struct WorkspaceRestorationSnapshot: Codable, Equatable, Sendable {
     /// 読めなくしないため。無ければ全部「色なし」として開く——目印が
     /// 戻らないだけで、ウインドウの復元そのものは通る。
     public var windowTints: [String]?
+    /// 窓ごとの明示的なウインドウグループ名。`windowDirectoryPaths` と同じ並びで、未設定は空文字。
+    /// 古いスナップショットでも読めるよう optional にしている。
+    public var windowGroups: [String]?
 
     public init(
         windowDirectoryPaths: [String],
         sessions: [Session],
-        windowTints: [String]? = nil
+        windowTints: [String]? = nil,
+        windowGroups: [String]? = nil
     ) {
         self.windowDirectoryPaths = windowDirectoryPaths
         self.sessions = sessions
         self.windowTints = windowTints
+        self.windowGroups = windowGroups
     }
 
     /// 指定した位置のウインドウの色。並びがずれていても落ちない。
     public func tint(at index: Int) -> WorkspaceWindowTint? {
         guard let windowTints, index >= 0, index < windowTints.count else { return nil }
         return WorkspaceWindowTint.decoded(windowTints[index])
+    }
+
+    /// 指定した位置のウインドウグループ名。未設定または範囲外は `nil`。
+    public func groupName(at index: Int) -> String? {
+        guard let windowGroups, index >= 0, index < windowGroups.count else { return nil }
+        return WorkspaceWindowGroupKey.normalizedName(windowGroups[index])
     }
 
     /// 1枚のウインドウにセッションなしの構成は`lastDirectory`の復元と同じなので、

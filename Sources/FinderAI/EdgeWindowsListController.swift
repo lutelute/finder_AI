@@ -19,6 +19,7 @@ final class EdgeWindowsListController: NSObject {
     var onEndPreview: (() -> Void)?
     var onOpenNew: (() -> Void)?
     var onRequestDismiss: (() -> Void)?
+    var groupActions = WorkspaceWindowGroupActions()
 
     var isPresented: Bool { panel.isVisible }
     private(set) var presentedScreenID: CGDirectDisplayID?
@@ -48,7 +49,8 @@ final class EdgeWindowsListController: NSObject {
     }
 
     private func configure() {
-        container.appearance = NSAppearance(named: .darkAqua)
+        container.appearance = WorkspacePreferences().browserAppearance.nsAppearance
+        panel.appearance = container.appearance
         container.onHoverChanged = { [weak self] isInside in
             self?.onHoverChanged?(isInside)
         }
@@ -148,14 +150,36 @@ final class EdgeWindowsListController: NSObject {
 
     // MARK: - 中身
 
+    private var displayedHeaderCount = 0
+
     private func rebuild() {
         stack.arrangedSubviews.forEach {
             stack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
         emptyLabel.isHidden = !rows.isEmpty
-        for row in rows {
-            stack.addArrangedSubview(makeRow(row))
+        let sections = WorkspaceWindowGrouping.sections(
+            from: rows,
+            groupName: \.groupName,
+            tint: \.tint
+        )
+        let showHeaders = WorkspaceWindowGrouping.shouldShowHeaders(for: sections)
+        displayedHeaderCount = showHeaders ? sections.count : 0
+        let onDark = container.effectiveAppearance.isDark
+
+        for section in sections {
+            if showHeaders {
+                stack.addArrangedSubview(WorkspaceWindowGroupHeaderView(
+                    key: section.key,
+                    count: section.items.count,
+                    accentTint: section.accentTint,
+                    onDark: onDark,
+                    actions: groupActions
+                ))
+            }
+            for row in section.items {
+                stack.addArrangedSubview(makeRow(row))
+            }
         }
         // 行は袖の幅いっぱいに広げる。触れる的が文字の長さで変わると狙いづらい。
         for view in stack.arrangedSubviews {
@@ -164,20 +188,36 @@ final class EdgeWindowsListController: NSObject {
         resize()
     }
 
+    func applyAppearance(_ appearance: NSAppearance?) {
+        panel.appearance = appearance
+        container.appearance = appearance
+        container.needsDisplay = true
+        refresh(rows: rows)
+    }
+
     private func makeRow(_ row: WorkspaceWindowsPanelController.Row) -> WorkspaceWindowRowView {
         let parentName = (row.parent as NSString).lastPathComponent
         let view = WorkspaceWindowRowView(
-            icon: NSWorkspace.shared.icon(forFile: row.path),
+            rowID: row.id,
+            icon: WorkspaceIconProvider.shared.coloredFolderIcon(for: URL(fileURLWithPath: row.path))
+                ?? NSWorkspace.shared.icon(forFile: row.path),
             name: row.name,
             parent: parentName.isEmpty ? row.parent : parentName,
             serial: row.serial,
             runningSessions: row.runningSessions,
             isFrontmost: row.isFrontmost,
             tint: row.tint,
-            onDark: true
+            onDark: container.effectiveAppearance.isDark,
+            isMiniaturized: row.isMiniaturized,
+            isTabbed: row.isTabbed,
+            isOnActiveSpace: row.isOnActiveSpace
         )
         let region = WorkspaceScreenRegion.describe(window: row.windowFrame, on: row.screenFrame)
-        view.toolTip = "\(row.path)\n\(row.screenName)・\(region)　\(row.sizeText)"
+        let groupNote = row.groupName.map { "グループ：\($0)\n" } ?? ""
+        view.toolTip = "\(groupNote)\(row.path)\n\(row.screenName)・\(region)　\(row.sizeText)\n（右クリックでグループ設定・タブ操作）"
+        view.contextMenuProvider = { [weak self] in
+            self?.groupActions.windowMenuProvider?(row.id)
+        }
         view.onHoverChanged = { [weak self] isInside in
             // 離れたほうは何も伝えない。隣の行へ移っただけかもしれないし、
             // ここで「まだ中にいる」と言い続けると、一覧を畳む判断が永久に
@@ -202,10 +242,10 @@ final class EdgeWindowsListController: NSObject {
     /// ウインドウの前後を無駄に触り続ける。
     private func previewRow(at point: NSPoint) {
         let inStack = container.convert(point, to: stack)
-        guard let index = stack.arrangedSubviews.firstIndex(where: {
+        guard let rowView = stack.arrangedSubviews.first(where: {
             $0.frame.contains(inStack)
-        }), rows.indices.contains(index) else { return }
-        let id = rows[index].id
+        }) as? WorkspaceWindowRowView,
+              let id = rowView.rowID else { return }
         guard id != previewingRow else { return }
         previewingRow = id
         onPreview?(id)
@@ -213,6 +253,7 @@ final class EdgeWindowsListController: NSObject {
 
     private func resize() {
         let content = CGFloat(max(rows.count, 1)) * WorkspaceWindowRowView.height
+            + CGFloat(displayedHeaderCount) * WorkspaceWindowGroupHeaderView.height
         panel.setFrame(
             EdgeTabPlacement.popoverFrame(
                 anchor: anchor,

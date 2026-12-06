@@ -60,6 +60,44 @@ final class LoggingTerminalView: LocalProcessTerminalView {
     /// 詳しい経緯は`TerminalWheelRouting`側に書いてある。
     private var alternateScroll = AlternateScrollTracker()
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        observeFontSizeChanges()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        observeFontSizeChanges()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self, name: .terminalFontSizeDidChange, object: nil)
+    }
+
+    private func observeFontSizeChanges() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleFontSizeDidChange(_:)),
+            name: .terminalFontSizeDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func handleFontSizeDidChange(_ notification: Notification) {
+        let size = (notification.userInfo?["fontSize"] as? Double)
+            ?? WorkspacePreferences().terminalFontSize
+        applyFontSize(CGFloat(size))
+    }
+
+    func applyFontSize(_ size: CGFloat) {
+        let clamped = CGFloat(min(
+            max(Double(size).rounded(), WorkspacePreferences.terminalFontSizeRange.lowerBound),
+            WorkspacePreferences.terminalFontSizeRange.upperBound
+        ))
+        guard abs(font.pointSize - clamped) > 0.01 else { return }
+        font = .monospacedSystemFont(ofSize: clamped, weight: .regular)
+    }
+
     override func dataReceived(slice: ArraySlice<UInt8>) {
         outputLog?.append(Array(slice))
         alternateScroll.consume(slice)
@@ -95,13 +133,69 @@ final class LoggingTerminalView: LocalProcessTerminalView {
     /// 応答に使う。動的NSColorを渡すだけでは、まだパネルへ入る前のシステム外観で
     /// 固まる——claudeのようなTUIは照会の答えで配色を決めるので、暗い画面に
     /// 「背景は明るい」と答えると、暗い文字を書かれて何も見えなくなる。
-    /// 外観が確定・変更される度に、その外観で解き直して渡す。
+    /// 外観が確定・変更される度に、その外観で解き直し、明暗それぞれに最適化された
+    /// ANSI 16 色パレットも併せて適用する。
+    private(set) var installedAnsiPaletteForTesting: [SwiftTerm.Color] = []
+
     func resolveThemeColors() {
+        let isDark = effectiveAppearance.isDark
         effectiveAppearance.performAsCurrentDrawingAppearance {
             nativeBackgroundColor = IntegratedPanelTheme.terminalBackground
             nativeForegroundColor = IntegratedPanelTheme.text
         }
+        let palette = isDark ? Self.darkAnsiPalette : Self.lightAnsiPalette
+        installedAnsiPaletteForTesting = palette
+        installColors(palette)
+        needsDisplay = true
     }
+
+    private static func ansiColor(_ hex: UInt32) -> SwiftTerm.Color {
+        let r = UInt16((hex >> 16) & 0xFF) * 257
+        let g = UInt16((hex >> 8) & 0xFF) * 257
+        let b = UInt16(hex & 0xFF) * 257
+        return SwiftTerm.Color(red: r, green: g, blue: b)
+    }
+
+    /// 暗い背景（#121212）向けの高視認 ANSI 16 色パレット。
+    private static let darkAnsiPalette: [SwiftTerm.Color] = [
+        ansiColor(0x282C34), // 0 black
+        ansiColor(0xE06C75), // 1 red
+        ansiColor(0x73C991), // 2 green
+        ansiColor(0xE5C07B), // 3 yellow
+        ansiColor(0x61AFEF), // 4 blue
+        ansiColor(0xC678DD), // 5 magenta
+        ansiColor(0x56B6C2), // 6 cyan
+        ansiColor(0xD7DAE0), // 7 white
+        ansiColor(0x6B7280), // 8 bright black
+        ansiColor(0xF87171), // 9 bright red
+        ansiColor(0x86EFAC), // 10 bright green
+        ansiColor(0xFDE047), // 11 bright yellow
+        ansiColor(0x93C5FD), // 12 bright blue
+        ansiColor(0xE879F9), // 13 bright magenta
+        ansiColor(0x67E8F9), // 14 bright cyan
+        ansiColor(0xF8FAFC)  // 15 bright white
+    ]
+
+    /// 明るい背景（#FCFCFC）向けの高コントラスト ANSI 16 色パレット。
+    /// SwiftTerm 既定の明るい黄・シアン・白は白地で読めなくなるため、濃い色へ切り替える。
+    private static let lightAnsiPalette: [SwiftTerm.Color] = [
+        ansiColor(0x1F2937), // 0 black
+        ansiColor(0xC81E1E), // 1 red
+        ansiColor(0x15803D), // 2 green
+        ansiColor(0xA16207), // 3 yellow
+        ansiColor(0x1D4ED8), // 4 blue
+        ansiColor(0x9333EA), // 5 magenta
+        ansiColor(0x0E7490), // 6 cyan
+        ansiColor(0x4B5563), // 7 white (readable slate on light bg)
+        ansiColor(0x6B7280), // 8 bright black
+        ansiColor(0xDC2626), // 9 bright red
+        ansiColor(0x16A34A), // 10 bright green
+        ansiColor(0xB45309), // 11 bright yellow
+        ansiColor(0x2563EB), // 12 bright blue
+        ansiColor(0xA855F7), // 13 bright magenta
+        ansiColor(0x0891B2), // 14 bright cyan
+        ansiColor(0x111827)  // 15 bright white (crisp ink on light bg)
+    ]
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -184,10 +278,16 @@ final class TerminalSession: NSObject, @preconcurrency LocalProcessTerminalViewD
         super.init()
 
         terminalView.processDelegate = self
-        terminalView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        // ここではまだビューがパネルへ入っておらず、外観はシステムのまま。
-        // パネルへ入った時点で`viewDidChangeEffectiveAppearance`が正しい外観で
-        // 解き直す。PTYの出力処理は次のrunloopなので、TUIの色照会より先に届く。
+        // プロセス起動（OSC 10/11 照会）より前にターミナル設定の外観と文字サイズを適用しておく。
+        // まだウインドウへ入る前でも macOS のライト外観で白背景として誤応答しないようにする。
+        let prefs = WorkspacePreferences()
+        terminalView.font = .monospacedSystemFont(
+            ofSize: CGFloat(prefs.terminalFontSize),
+            weight: .regular
+        )
+        view.appearance = prefs.terminalAppearance.resolvedForChildPane(
+            parentWindowAppearance: prefs.browserAppearance
+        )
         view.resolveThemeColors()
         terminalView.caretColor = IntegratedPanelTheme.accent
         terminalView.setHostLogging(directory: nil)

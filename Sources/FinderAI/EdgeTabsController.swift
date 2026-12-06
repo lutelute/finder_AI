@@ -31,6 +31,9 @@ final class EdgeTabsController {
     /// 行に触れているあいだ、そのウインドウを仮に前へ出す／戻す。
     var onPreviewWindow: ((ObjectIdentifier) -> Void)?
     var onEndPreviewWindows: (() -> Void)?
+    var windowGroupActions = WorkspaceWindowGroupActions() {
+        didSet { syncWindowGroupActions() }
+    }
     /// いま開いているウインドウの配置。袖の先頭に俯瞰として描く。
     var windowsLayoutProvider: (() -> EdgeWindowsTabButton.Layout)?
 
@@ -38,6 +41,8 @@ final class EdgeTabsController {
     /// 縁のタブに実行中の印を出すためだけに見る。セッションを触りはしない。
     private let sessionManager: (any TerminalSessionManaging)?
     private nonisolated(unsafe) var sessionsObserver: (any NSObjectProtocol)?
+    private nonisolated(unsafe) var folderColorObserver: (any NSObjectProtocol)?
+    private nonisolated(unsafe) var appearanceObserver: (any NSObjectProtocol)?
 
     /// 1枚のモニタに出ている帯。
     @MainActor
@@ -163,6 +168,8 @@ final class EdgeTabsController {
         }
         windowsList.onPreview = { [weak self] id in self?.onPreviewWindow?(id) }
         windowsList.onEndPreview = { [weak self] in self?.onEndPreviewWindows?() }
+        syncWindowGroupActions()
+        windowsList.applyAppearance(preferences.browserAppearance.nsAppearance)
         reload()
         startPointerFollow()
         // スクリーンの抜き差しや解像度変更で、帯の要る枚数と位置が変わる。
@@ -184,14 +191,102 @@ final class EdgeTabsController {
                 MainActor.assumeIsolated { self?.refreshSessionBadges() }
             }
         }
+        folderColorObserver = NotificationCenter.default.addObserver(
+            forName: .workspaceFolderColorDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let changed = Set(((notification.userInfo?["urls"] as? [URL]) ?? []).map(\.standardizedFileURL))
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let pinned = Set(self.tabs.urls.map(\.standardizedFileURL))
+                if !pinned.isDisjoint(with: changed) {
+                    self.rebuildStrips()
+                }
+            }
+        }
+        appearanceObserver = NotificationCenter.default.addObserver(
+            forName: .workspaceAppearanceDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyAppearance() }
+        }
     }
 
     deinit {
         if let sessionsObserver {
             NotificationCenter.default.removeObserver(sessionsObserver)
         }
+        if let folderColorObserver {
+            NotificationCenter.default.removeObserver(folderColorObserver)
+        }
+        if let appearanceObserver {
+            NotificationCenter.default.removeObserver(appearanceObserver)
+        }
         hideTask?.cancel()
         pointerFollowTask?.cancel()
+    }
+
+    func applyAppearance() {
+        let appearance = preferences.browserAppearance.nsAppearance
+        for strip in strips.values {
+            strip.panel.appearance = appearance
+            strip.container.needsDisplay = true
+            strip.tabs.forEach { $0.needsDisplay = true }
+            strip.windowsTab?.needsDisplay = true
+            strip.addTab?.needsDisplay = true
+        }
+        popover.applyAppearance(appearance)
+        accordion.applyAppearance(appearance)
+        windowsList.applyAppearance(appearance)
+    }
+
+    private func syncWindowGroupActions() {
+        windowsList.groupActions = WorkspaceWindowGroupActions(
+            onBringGroupToFront: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onBringGroupToFront?(key)
+            },
+            onFocusOnlyGroup: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onFocusOnlyGroup?(key)
+            },
+            onMoveGroupToActiveSpace: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onMoveGroupToActiveSpace?(key)
+            },
+            onMoveAndTileGroupToActiveSpace: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onMoveAndTileGroupToActiveSpace?(key)
+            },
+            onToggleGroupAllSpaces: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onToggleGroupAllSpaces?(key)
+            },
+            isGroupOnAllSpaces: { [weak self] key in
+                self?.windowGroupActions.isGroupOnAllSpaces?(key) ?? false
+            },
+            onTileGroup: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onTileGroup?(key)
+            },
+            onMergeGroupTabs: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onMergeGroupTabs?(key)
+            },
+            onSplitGroupTabs: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onSplitGroupTabs?(key)
+            },
+            onMiniaturizeGroup: { [weak self] key in
+                self?.hidePopover()
+                self?.windowGroupActions.onMiniaturizeGroup?(key)
+            },
+            windowMenuProvider: { [weak self] id in
+                self?.windowGroupActions.windowMenuProvider?(id)
+            }
+        )
     }
 
     // MARK: - 状態
@@ -273,12 +368,15 @@ final class EdgeTabsController {
             guard let id = screen.displayID else { continue }
             live.insert(id)
             let strip = strips[id] ?? {
-                let created = Strip(panel: EdgeTabPanel())
+                let panel = EdgeTabPanel()
+                panel.appearance = preferences.browserAppearance.nsAppearance
+                let created = Strip(panel: panel)
                 created.isHidden = autoHide
                 created.edge = edge
                 strips[id] = created
                 return created
             }()
+            strip.panel.appearance = preferences.browserAppearance.nsAppearance
             strip.edge = edge
             buildTabs(in: strip, on: screen)
             layout(strip, on: screen)
@@ -966,7 +1064,8 @@ final class EdgeTabsController {
             item.target = self
             item.representedObject = ancestor
             item.image = {
-                let icon = NSWorkspace.shared.icon(forFile: ancestor.path)
+                let icon = WorkspaceIconProvider.shared.coloredFolderIcon(for: ancestor)
+                    ?? NSWorkspace.shared.icon(forFile: ancestor.path)
                 icon.size = NSSize(width: 16, height: 16)
                 return icon
             }()

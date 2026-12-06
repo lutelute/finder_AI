@@ -178,8 +178,13 @@ final class EdgeTabsMapView: NSView {
     private func refreshInteractiveAreas() {
         removeAllToolTips()
         discardCursorRects()
+        guard bounds.width > 0, bounds.height > 0 else {
+            needsDisplay = true
+            return
+        }
         for target in activeTargets {
             let area = hitArea(target)
+            guard !area.isNull, !area.isEmpty, area.origin.x.isFinite, area.origin.y.isFinite else { continue }
             addToolTip(area, owner: tip(for: target) as NSString, userData: nil)
             addCursorRect(area, cursor: .pointingHand)
         }
@@ -194,8 +199,11 @@ final class EdgeTabsMapView: NSView {
     }
 
     override func resetCursorRects() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
         for target in activeTargets {
-            addCursorRect(hitArea(target), cursor: .pointingHand)
+            let area = hitArea(target)
+            guard !area.isNull, !area.isEmpty, area.origin.x.isFinite, area.origin.y.isFinite else { continue }
+            addCursorRect(area, cursor: .pointingHand)
         }
     }
 

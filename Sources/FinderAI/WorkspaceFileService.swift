@@ -196,7 +196,8 @@ struct WorkspaceFileService {
     /// Reads and writes Finder's tags, which live on the file itself, so tagging
     /// here shows up in Finder and vice versa.
     func tags(of url: URL) -> [String] {
-        (try? url.resourceValues(forKeys: [.tagNamesKey]))?.tagNames ?? []
+        (url as NSURL).removeCachedResourceValue(forKey: .tagNamesKey)
+        return (try? url.resourceValues(forKeys: [.tagNamesKey]))?.tagNames ?? []
     }
 
     /// Goes through `NSURL`: `URLResourceValues.tagNames` only gained a setter in
@@ -205,6 +206,44 @@ struct WorkspaceFileService {
         try (url as NSURL).setResourceValue(
             tags.isEmpty ? nil : tags as NSArray,
             forKey: .tagNamesKey
+        )
+    }
+
+    /// フォルダや項目に付いている Finder カラータグの色を読む。
+    ///
+    /// `NSURL` は取得した `resourceValues` をインスタンス内にキャッシュするため、
+    /// 別経路で色を変更した直後に同じ `URL` で読み直すと古い値が返る。キャッシュを外してから読む。
+    func folderColor(of url: URL) -> WorkspaceFolderColor? {
+        (url as NSURL).removeCachedResourceValue(forKey: .labelNumberKey)
+        let number = (try? url.resourceValues(forKeys: [.labelNumberKey]))?.labelNumber
+        return WorkspaceFolderColor(labelNumber: number)
+    }
+
+    /// フォルダ（または項目）に Finder 連動の色を設定／解除する。
+    ///
+    /// ユーザーが付けていた独自タグは保持し、標準カラータグだけを差し替える。
+    /// `tagNamesKey` と `labelNumberKey` の両方を更新するため、macOS 標準 Finder の
+    /// フォルダ色表示とも即座に同期する。
+    func setFolderColor(
+        _ color: WorkspaceFolderColor?,
+        on url: URL,
+        localizedFileLabels: [String] = []
+    ) throws {
+        let existing = tags(of: url)
+        let localizedName: String? = color.flatMap { c in
+            localizedFileLabels.indices.contains(c.labelNumber) ? localizedFileLabels[c.labelNumber] : nil
+        }
+        let extraRemovable = Set(localizedFileLabels.dropFirst())
+        let updated = WorkspaceFolderColor.updatingTagEntries(
+            existingTags: existing,
+            to: color,
+            localizedTagName: localizedName,
+            extraStandardTagNames: extraRemovable
+        )
+        try setTags(updated, on: url)
+        try (url as NSURL).setResourceValue(
+            NSNumber(value: color?.labelNumber ?? 0),
+            forKey: .labelNumberKey
         )
     }
 }

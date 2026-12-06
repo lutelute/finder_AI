@@ -26,11 +26,23 @@ public struct WorkspaceItemGroups: Equatable, Sendable, Codable {
         /// 一つの親しか持てない — グループが二つの親に同時に属せると、一覧の
         /// どこに出すべきかが決まらない（項目の複数所属とは事情が違う）。
         public var parent: String?
+        /// ユーザーが選んだグループの色（`"red"` / `"green"` 等）。`nil` なら既定パレット順で自動割当。
+        public var color: String?
 
-        public init(name: String, members: [String] = [], parent: String? = nil) {
+        public var folderColor: WorkspaceFolderColor? {
+            WorkspaceFolderColor(key: color)
+        }
+
+        public init(
+            name: String,
+            members: [String] = [],
+            parent: String? = nil,
+            color: WorkspaceFolderColor? = nil
+        ) {
             self.name = name
             self.members = members
             self.parent = parent
+            self.color = color?.key
         }
     }
 
@@ -77,6 +89,49 @@ public struct WorkspaceItemGroups: Equatable, Sendable, Codable {
     /// その名前が属するグループを、表示順で返す。どこにも属さなければ空。
     public func groupNames(for member: String) -> [String] {
         groups.filter { $0.members.contains(member) }.map(\.name)
+    }
+
+    /// グループの表示色を設定する。`nil` で自動配色へ戻す。
+    @discardableResult
+    public mutating func setColor(_ color: WorkspaceFolderColor?, for groupName: String) -> Bool {
+        guard let index = groups.firstIndex(where: { $0.name == groupName }) else { return false }
+        groups[index].color = color?.key
+        return true
+    }
+
+    /// グループ自身の色。未設定なら親グループの色を順に辿る。
+    public func effectiveColor(of groupName: String) -> WorkspaceFolderColor? {
+        if let direct = groups.first(where: { $0.name == groupName })?.folderColor {
+            return direct
+        }
+        for ancestor in ancestors(of: groupName) {
+            if let inherited = groups.first(where: { $0.name == ancestor })?.folderColor {
+                return inherited
+            }
+        }
+        return nil
+    }
+
+    /// 項目が属するグループから引き継ぐフォルダ色。複数所属時は表示順で先に見つかった色。
+    public func effectiveFolderColor(for member: String) -> WorkspaceFolderColor? {
+        for name in groupNames(for: member) {
+            if let color = effectiveColor(of: name) {
+                return color
+            }
+        }
+        return nil
+    }
+
+    /// 空のグループを末尾に作成する（同名があれば作らず false）。
+    @discardableResult
+    public mutating func createGroup(
+        named name: String,
+        color: WorkspaceFolderColor? = nil
+    ) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !groups.contains(where: { $0.name == trimmed }) else { return false }
+        groups.append(Group(name: trimmed, members: [], color: color))
+        return true
     }
 
     // MARK: - 編集

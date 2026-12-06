@@ -6,14 +6,30 @@ import QuickLookUI
 private final class WorkspaceNameCellView: NSTableCellView {
     private let iconView = NSImageView()
     private let label = FinderInlineRenameField()
+    /// フォルダ以外のファイルに Finder カラータグが付いているときの丸印。
+    private let tagDot = WorkspaceGroupChipView()
     private let cloudView = NSImageView()
     /// 他のグループにも並んでいることの印。見出しと同じ印を10ptで並べる。
     private let otherChips = NSStackView()
     private let overflowLabel = NSTextField(labelWithString: "")
+    /// 行にホバーしたときだけ右端へ現れるクイック操作（フォルダの色／グループ）。
+    /// 右クリックを知らなくても 1 クリックで機能に辿り着ける。
+    private let quickActionsStack = NSStackView()
+    private let colorActionButton = HoverActionButton()
+    private let groupActionButton = HoverActionButton()
+    private var allowsFolderColorAction = false
+    private var allowsGroupAction = false
+    private var currentFolderColor: WorkspaceFolderColor?
+    private var isQuickActionsShown = false
+    var onQuickColorAction: ((NSView) -> Void)?
+    var onQuickGroupAction: ((NSView) -> Void)?
+    private var cloudStatus: WorkspaceCloudStatus = .none
     private lazy var indent = iconView.leadingAnchor.constraint(
         equalTo: leadingAnchor,
         constant: 6
     )
+    private lazy var tagDotWidth = tagDot.widthAnchor.constraint(equalToConstant: 0)
+    private lazy var tagDotGap = tagDot.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 0)
     /// クラウドの印が無い行で幅を残さないための可変幅。`isHidden`にしても
     /// 固定幅の制約は効き続けるので、名前の後ろに常に24ptの空白が空いていた。
     private lazy var cloudWidth = cloudView.widthAnchor.constraint(equalToConstant: 14)
@@ -24,6 +40,7 @@ private final class WorkspaceNameCellView: NSTableCellView {
         iconView.imageScaling = .scaleProportionallyDown
         label.lineBreakMode = .byTruncatingMiddle
         label.textColor = IntegratedPanelTheme.text
+        tagDot.isHidden = true
         cloudView.imageScaling = .scaleProportionallyDown
         cloudView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
         otherChips.orientation = .horizontal
@@ -34,7 +51,47 @@ private final class WorkspaceNameCellView: NSTableCellView {
         // 見出しと同じ印を小さく並べれば、どの束にも居るかが一目で分かる。
         overflowLabel.font = .systemFont(ofSize: 10)
         overflowLabel.textColor = IntegratedPanelTheme.secondaryText
-        [iconView, label, cloudView, otherChips, overflowLabel].forEach {
+
+        colorActionButton.title = ""
+        colorActionButton.isBordered = false
+        colorActionButton.hoverCornerRadius = 5
+        colorActionButton.image = NSImage(
+            systemSymbolName: "paintpalette",
+            accessibilityDescription: "フォルダの色"
+        )?.withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        colorActionButton.setAccessibilityLabel("フォルダの色")
+        colorActionButton.hoverHint = WorkspaceHoverHint(
+            "フォルダの色",
+            detail: "クリックして7色から設定（Finder カラータグ連動）",
+            demo: .folderColor
+        )
+        colorActionButton.target = self
+        colorActionButton.action = #selector(quickColorTapped)
+
+        groupActionButton.title = ""
+        groupActionButton.isBordered = false
+        groupActionButton.hoverCornerRadius = 5
+        groupActionButton.image = NSImage(
+            systemSymbolName: "rectangle.stack",
+            accessibilityDescription: "グループに追加・変更"
+        )?.withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        groupActionButton.setAccessibilityLabel("グループに追加・変更")
+        groupActionButton.hoverHint = WorkspaceHoverHint(
+            "グループに追加・変更",
+            detail: "実体を動かさずにこの項目をグループでまとめる",
+            demo: .group
+        )
+        groupActionButton.target = self
+        groupActionButton.action = #selector(quickGroupTapped)
+
+        quickActionsStack.orientation = .horizontal
+        quickActionsStack.alignment = .centerY
+        quickActionsStack.spacing = 2
+        quickActionsStack.setViews([colorActionButton, groupActionButton], in: .leading)
+        quickActionsStack.isHidden = true
+        quickActionsStack.alphaValue = 0
+
+        [iconView, label, tagDot, cloudView, otherChips, overflowLabel, quickActionsStack].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             addSubview($0)
         }
@@ -45,8 +102,10 @@ private final class WorkspaceNameCellView: NSTableCellView {
         }
         // The badge sits after the name and is hugged tight, so a long name
         // truncates instead of pushing the badge out of the cell.
-        cloudView.setContentHuggingPriority(.required, for: .horizontal)
-        cloudView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        [tagDot, cloudView, quickActionsStack].forEach {
+            $0.setContentHuggingPriority(.required, for: .horizontal)
+            $0.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
         NSLayoutConstraint.activate([
             indent,
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -54,15 +113,25 @@ private final class WorkspaceNameCellView: NSTableCellView {
             iconView.heightAnchor.constraint(equalToConstant: 18),
             label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 7),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            cloudView.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 6),
+            tagDotGap,
+            tagDot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            tagDotWidth,
+            tagDot.heightAnchor.constraint(equalToConstant: 8),
+            cloudView.leadingAnchor.constraint(equalTo: tagDot.trailingAnchor, constant: 6),
             cloudView.centerYAnchor.constraint(equalTo: centerYAnchor),
             cloudWidth,
             otherChips.leadingAnchor.constraint(equalTo: cloudView.trailingAnchor, constant: 6),
             otherChips.centerYAnchor.constraint(equalTo: centerYAnchor),
             otherChips.heightAnchor.constraint(equalToConstant: 7),
             overflowLabel.leadingAnchor.constraint(equalTo: otherChips.trailingAnchor, constant: 3),
-            overflowLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -5),
-            overflowLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+            overflowLabel.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -4),
+            overflowLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            quickActionsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            quickActionsStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            colorActionButton.widthAnchor.constraint(equalToConstant: 20),
+            colorActionButton.heightAnchor.constraint(equalToConstant: 20),
+            groupActionButton.widthAnchor.constraint(equalToConstant: 20),
+            groupActionButton.heightAnchor.constraint(equalToConstant: 20)
         ])
         imageView = iconView
         textField = label
@@ -76,17 +145,30 @@ private final class WorkspaceNameCellView: NSTableCellView {
     /// it before applying, so a reused cell never receives a stale icon.
     var representedURL: URL?
 
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { applyEmphasisColors() }
+    }
+
     func configure(
         name: String,
         image: NSImage,
         cloud: WorkspaceCloudStatus,
+        fileTagColor: WorkspaceFolderColor? = nil,
+        folderColorForAction: WorkspaceFolderColor? = nil,
+        allowsFolderColorAction: Bool = false,
+        allowsGroupAction: Bool = false,
         otherGroups: [String] = [],
         otherColors: [NSColor] = [],
         indent: CGFloat = 6
     ) {
         label.show(name)
         iconView.image = image
+        cloudStatus = cloud
+        self.allowsFolderColorAction = allowsFolderColorAction
+        self.allowsGroupAction = allowsGroupAction
+        self.currentFolderColor = folderColorForAction
         applyCloud(cloud)
+        applyFileTagColor(fileTagColor)
         self.indent.constant = indent
 
         otherChips.arrangedSubviews.forEach {
@@ -111,6 +193,95 @@ private final class WorkspaceNameCellView: NSTableCellView {
         toolTip = otherGroups.isEmpty
             ? nil
             : "同じものが「\(otherGroups.joined(separator: "」「"))」にも並んでいます"
+        applyEmphasisColors()
+    }
+
+    private func applyFileTagColor(_ color: WorkspaceFolderColor?) {
+        guard let color else {
+            tagDot.isHidden = true
+            tagDotWidth.constant = 0
+            tagDotGap.constant = 0
+            return
+        }
+        tagDot.isHidden = false
+        tagDotWidth.constant = 8
+        tagDotGap.constant = 6
+        tagDot.show(initial: "", fill: WorkspaceFolderColorPalette.swatchColor(for: color))
+        tagDot.toolTip = "タグ：\(color.title)"
+    }
+
+    private func applyEmphasisColors() {
+        let emphasized = backgroundStyle == .emphasized
+        label.textColor = emphasized
+            ? IntegratedPanelTheme.emphasizedText
+            : IntegratedPanelTheme.text
+        overflowLabel.textColor = emphasized
+            ? IntegratedPanelTheme.emphasizedSecondaryText
+            : IntegratedPanelTheme.secondaryText
+        switch cloudStatus {
+        case .none:
+            break
+        case .notDownloaded:
+            cloudView.contentTintColor = emphasized
+                ? IntegratedPanelTheme.emphasizedSecondaryText
+                : IntegratedPanelTheme.secondaryText
+        case .downloading, .uploading:
+            cloudView.contentTintColor = emphasized
+                ? IntegratedPanelTheme.emphasizedText
+                : IntegratedPanelTheme.accent
+        }
+        if emphasized {
+            colorActionButton.contentTintColor = IntegratedPanelTheme.emphasizedText
+            groupActionButton.contentTintColor = IntegratedPanelTheme.emphasizedText
+        } else {
+            colorActionButton.contentTintColor = currentFolderColor
+                .map { WorkspaceFolderColorPalette.swatchColor(for: $0) }
+                ?? IntegratedPanelTheme.secondaryText
+            groupActionButton.contentTintColor = IntegratedPanelTheme.secondaryText
+        }
+    }
+
+    func setHoverActionsVisible(_ visible: Bool, animated: Bool) {
+        let canShow = visible && !label.isEditable && (allowsFolderColorAction || allowsGroupAction)
+        guard isQuickActionsShown != canShow || (canShow && quickActionsStack.isHidden) else { return }
+        isQuickActionsShown = canShow
+        if canShow {
+            colorActionButton.isHidden = !allowsFolderColorAction
+            groupActionButton.isHidden = !allowsGroupAction
+            quickActionsStack.isHidden = false
+            if animated {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.10
+                    quickActionsStack.animator().alphaValue = 1
+                }
+            } else {
+                quickActionsStack.alphaValue = 1
+            }
+        } else {
+            colorActionButton.setHovered(false, animated: false)
+            groupActionButton.setHovered(false, animated: false)
+            quickActionsStack.alphaValue = 0
+            quickActionsStack.isHidden = true
+        }
+    }
+
+    var quickColorButtonForTesting: HoverActionButton { colorActionButton }
+    var quickGroupButtonForTesting: HoverActionButton { groupActionButton }
+    var areQuickActionsVisibleForTesting: Bool { !quickActionsStack.isHidden }
+
+    @objc private func quickColorTapped() {
+        onQuickColorAction?(colorActionButton)
+    }
+
+    @objc private func quickGroupTapped() {
+        onQuickGroupAction?(groupActionButton)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        setHoverActionsVisible(false, animated: false)
+        onQuickColorAction = nil
+        onQuickGroupAction = nil
     }
 
     func containsName(at point: NSPoint) -> Bool {
@@ -122,6 +293,7 @@ private final class WorkspaceNameCellView: NSTableCellView {
         isDirectory: Bool,
         onCommit: @escaping (String) -> Void
     ) {
+        setHoverActionsVisible(false, animated: false)
         label.beginEditing(name: name, isDirectory: isDirectory, onCommit: onCommit)
     }
 
@@ -215,15 +387,48 @@ private final class WorkspaceSidebarCellView: NSTableCellView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(title: String, symbol: String, mark: NetworkStateIndicatorView.Mark? = nil) {
+    private var isDimmed = false
+    private var usesColoredFolderIcon = false
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { applyEmphasisColors() }
+    }
+
+    func configure(
+        title: String,
+        symbol: String,
+        mark: NetworkStateIndicatorView.Mark? = nil,
+        folderColor: WorkspaceFolderColor? = nil
+    ) {
         label.stringValue = title
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        if let folderColor {
+            iconView.image = WorkspaceFolderColorPalette.folderIcon(for: folderColor)
+            usesColoredFolderIcon = true
+        } else {
+            iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+            usesColoredFolderIcon = false
+        }
         indicator.mark = mark
         indicatorWidth?.constant = mark == nil ? 0 : 12
         // 繋がっていない場所は名前も一段沈める。丸だけでなく文字の濃さでも分かる。
-        label.textColor = mark == .disconnected || mark == .unreachable
-            ? IntegratedPanelTheme.secondaryText
-            : IntegratedPanelTheme.text
+        isDimmed = mark == .disconnected || mark == .unreachable
+        applyEmphasisColors()
+    }
+
+    private func applyEmphasisColors() {
+        let emphasized = backgroundStyle == .emphasized
+        if emphasized {
+            label.textColor = isDimmed
+                ? IntegratedPanelTheme.emphasizedSecondaryText
+                : IntegratedPanelTheme.emphasizedText
+        } else {
+            label.textColor = isDimmed
+                ? IntegratedPanelTheme.secondaryText
+                : IntegratedPanelTheme.text
+        }
+        iconView.contentTintColor = usesColoredFolderIcon
+            ? nil
+            : (emphasized ? IntegratedPanelTheme.emphasizedText : IntegratedPanelTheme.secondaryText)
     }
 }
 
@@ -232,7 +437,7 @@ private final class WorkspaceSidebarHeaderView: NSTableCellView {
     private let label = NSTextField(labelWithString: "")
     /// 見出しの右端の＋。ネットワークとサーバーの見出しにだけ出す。登録が
     /// 右クリックの奥にしか無いと、空のときに入口が見つからない。
-    let addButton = NSButton()
+    let addButton = HoverActionButton()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -242,7 +447,7 @@ private final class WorkspaceSidebarHeaderView: NSTableCellView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         addButton.isBordered = false
-        addButton.bezelStyle = .accessoryBarAction
+        addButton.hoverCornerRadius = 4
         addButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "登録")?
             .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
         addButton.contentTintColor = IntegratedPanelTheme.secondaryText
@@ -272,6 +477,9 @@ private final class WorkspaceSidebarHeaderView: NSTableCellView {
         addButton.target = target
         addButton.action = action
         addButton.toolTip = addToolTip
+        addButton.hoverHint = addToolTip.map {
+            WorkspaceHoverHint("\(title)を追加", detail: $0)
+        }
     }
 }
 
@@ -281,7 +489,7 @@ private final class WorkspaceSidebarHeaderView: NSTableCellView {
 /// 自分がどの束にいるか分からない。行にも引けば、見出しが画面の外へ出ても残る。
 /// 一覧の見出しと行の左端に立てるレール。地図の右一覧でも同じ位置に立てるので共有する。
 enum WorkspaceGroupRail {
-    static let width: CGFloat = 3
+    static let width: CGFloat = 4
     static let leading: CGFloat = 8
     /// 入れ子一段ぶんの間隔。親のレールを残したまま、自分のレールを右へずらす。
     static let step: CGFloat = 14
@@ -329,6 +537,25 @@ final class WorkspaceGroupHeaderView: NSTableCellView {
 
     /// 先頭が最上位の親で、末尾が自分。`draw(_:)`から読むので持っておく。
     private var railColors: [NSColor] = []
+    private var headerTitle = ""
+    private var isCollapsedState = false
+    var isHovered = false {
+        didSet {
+            guard oldValue != isHovered else { return }
+            needsDisplay = true
+            if isHovered {
+                let detail = isCollapsedState
+                    ? "クリックで展開・右クリックで色変更や整理"
+                    : "クリックで折りたたむ・右クリックで色変更や整理"
+                WorkspaceHoverHintPopover.shared.scheduleShow(
+                    WorkspaceHoverHint(headerTitle, detail: detail, demo: .viewList),
+                    for: self
+                )
+            } else {
+                WorkspaceHoverHintPopover.shared.hide(for: self)
+            }
+        }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -353,8 +580,8 @@ final class WorkspaceGroupHeaderView: NSTableCellView {
             chevron.widthAnchor.constraint(equalToConstant: 10),
             chip.leadingAnchor.constraint(equalTo: chevron.trailingAnchor, constant: 6),
             chip.centerYAnchor.constraint(equalTo: centerYAnchor),
-            chip.widthAnchor.constraint(equalToConstant: 8),
-            chip.heightAnchor.constraint(equalToConstant: 8),
+            chip.widthAnchor.constraint(equalToConstant: 10),
+            chip.heightAnchor.constraint(equalToConstant: 10),
             label.leadingAnchor.constraint(equalTo: chip.trailingAnchor, constant: 8),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             countLabel.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
@@ -371,7 +598,22 @@ final class WorkspaceGroupHeaderView: NSTableCellView {
     override func draw(_ dirtyRect: NSRect) {
         // 帯を不透明にするのが肝心。`floatsGroupRows`で見出しは上端に貼り付くのに、
         // 背景を塗っていなかったので、下を流れる行が見出しに重なって読めなかった。
-        IntegratedPanelTheme.header.setFill()
+        // グループ自身の色を薄く混ぜて、一覧を流し見したときに束の境目がすぐ読めるようにする。
+        let ground = IntegratedPanelTheme.header
+        let fill: NSColor
+        if let ownColor = railColors.last {
+            let baseFraction: CGFloat = effectiveAppearance.isDark ? 0.14 : 0.10
+            let fraction = isHovered ? baseFraction + 0.06 : baseFraction
+            fill = ground.blended(withFraction: fraction, of: ownColor) ?? ground
+        } else if isHovered {
+            let overlay = effectiveAppearance.isDark
+                ? NSColor.white.withAlphaComponent(0.06)
+                : NSColor.black.withAlphaComponent(0.04)
+            fill = ground.blended(withFraction: 0.5, of: overlay) ?? ground
+        } else {
+            fill = ground
+        }
+        fill.setFill()
         bounds.fill()
         // 上端の1本だけ。束の「始まり」を示す線で、行を切る線ではない。
         IntegratedPanelTheme.border.setFill()
@@ -380,7 +622,7 @@ final class WorkspaceGroupHeaderView: NSTableCellView {
         for (level, color) in railColors.enumerated() {
             // 親のレールも残す。自分の色だけだと、入れ子なのか並列なのか読めない。
             let isSelf = level == railColors.count - 1
-            color.withAlphaComponent(isSelf ? 0.9 : 0.35).setFill()
+            color.withAlphaComponent(isSelf ? 0.95 : 0.42).setFill()
             WorkspaceGroupRail.fill(
                 WorkspaceGroupRail.rect(in: bounds.insetBy(dx: 0, dy: 3), level: level)
             )
@@ -403,6 +645,8 @@ final class WorkspaceGroupHeaderView: NSTableCellView {
         inChildren: Int = 0
     ) {
         let level = min(depth, 4)
+        headerTitle = title
+        isCollapsedState = isCollapsed
         railColors = color.map { ancestorColors.suffix(level) + [$0] } ?? []
         // 印と文字はレールの右から始める。レールの本数だけ右へ寄る。
         indent.constant = WorkspaceGroupRail.x(atLevel: level) + WorkspaceGroupRail.width + 9
@@ -432,6 +676,17 @@ final class WorkspaceGroupedRowView: NSTableRowView {
     /// 親の色（近い親が末尾）と、自分の束の色。複数の束にいる行は`own`が複数入る。
     var ancestorColors: [NSColor] = []
     var ownColors: [NSColor] = []
+    var isHovered = false {
+        didSet {
+            guard oldValue != isHovered else { return }
+            needsDisplay = true
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isHovered = false
+    }
 
     func show(ancestors: [NSColor], own: [NSColor]) {
         guard ancestors != ancestorColors || own != ownColors else { return }
@@ -442,19 +697,140 @@ final class WorkspaceGroupedRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
+        if isHovered, !isSelected {
+            let hoverColor = effectiveAppearance.isDark
+                ? NSColor.white.withAlphaComponent(0.055)
+                : NSColor.black.withAlphaComponent(0.04)
+            hoverColor.setFill()
+            NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 4, dy: 1),
+                xRadius: 5,
+                yRadius: 5
+            ).fill()
+        }
+        drawRails(emphasized: false)
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        super.drawSelection(in: dirtyRect)
+        // 選択ハイライトの上にもレールを残す。選択した行がどのグループかが消えないように。
+        drawRails(emphasized: true)
+    }
+
+    private func drawRails(emphasized: Bool) {
         for (level, color) in ancestorColors.enumerated() {
-            color.withAlphaComponent(0.35).setFill()
+            color.withAlphaComponent(emphasized ? 0.55 : 0.40).setFill()
             WorkspaceGroupRail.fill(WorkspaceGroupRail.rect(in: bounds, level: level))
         }
         // 複数の束にいる行はレールを縦に割って全部の色を出す。
         for (index, color) in ownColors.enumerated() {
-            color.withAlphaComponent(0.9).setFill()
-            WorkspaceGroupRail.fill(WorkspaceGroupRail.rect(
+            let rect = WorkspaceGroupRail.rect(
                 in: bounds,
                 level: ancestorColors.count,
                 slice: index,
                 of: ownColors.count
-            ))
+            )
+            if emphasized {
+                NSColor.white.withAlphaComponent(0.35).setFill()
+                WorkspaceGroupRail.fill(rect.insetBy(dx: -0.75, dy: 0))
+            }
+            color.withAlphaComponent(0.95).setFill()
+            WorkspaceGroupRail.fill(rect)
+        }
+    }
+}
+
+/// サイドバーの 1 行。すりガラス上でホバーした行を淡い角丸ピルで際立たせる。
+@MainActor
+private final class WorkspaceSidebarRowView: NSTableRowView {
+    static let id = NSUserInterfaceItemIdentifier("WorkspaceSidebarRow")
+    var isHovered = false {
+        didSet {
+            guard oldValue != isHovered else { return }
+            needsDisplay = true
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isHovered = false
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard isHovered, !isSelected else { return }
+        let hoverColor = effectiveAppearance.isDark
+            ? NSColor.white.withAlphaComponent(0.07)
+            : NSColor.black.withAlphaComponent(0.05)
+        hoverColor.setFill()
+        NSBezierPath(
+            roundedRect: bounds.insetBy(dx: 8, dy: 1),
+            xRadius: 6,
+            yRadius: 6
+        ).fill()
+    }
+}
+
+/// サイドバー用の表。単一の trackingArea でホバー行を追い、選択可能な行だけハイライトする。
+@MainActor
+private final class WorkspaceSidebarTableView: NSTableView {
+    var isHeaderRow: ((Int) -> Bool)?
+    private(set) var hoveredRow: Int = -1
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        setHoveredRow(-1)
+        NSCursor.arrow.set()
+    }
+
+    override func reloadData() {
+        setHoveredRow(-1)
+        super.reloadData()
+    }
+
+    private func updateHover(at point: NSPoint) {
+        let row = self.row(at: point)
+        if row >= 0, isHeaderRow?(row) != true {
+            setHoveredRow(row)
+            NSCursor.pointingHand.set()
+        } else {
+            setHoveredRow(-1)
+            NSCursor.arrow.set()
+        }
+    }
+
+    private func setHoveredRow(_ newRow: Int) {
+        let oldRow = hoveredRow
+        guard oldRow != newRow else { return }
+        hoveredRow = newRow
+        if oldRow >= 0, oldRow < numberOfRows {
+            (rowView(atRow: oldRow, makeIfNecessary: false) as? WorkspaceSidebarRowView)?.isHovered = false
+        }
+        if newRow >= 0, newRow < numberOfRows {
+            (rowView(atRow: newRow, makeIfNecessary: false) as? WorkspaceSidebarRowView)?.isHovered = true
         }
     }
 }
@@ -474,8 +850,73 @@ private final class WorkspaceFileTableView: NSTableView {
     var groupMenuProvider: ((Int) -> NSMenu?)?
     /// その行がグループの見出しかどうか。押されたときの振り分けに使う。
     var isHeaderRow: ((Int) -> Bool)?
+    /// ホバー行が変わった（旧行, 新行）。行末のクイック操作ボタンの出し入れに使う。
+    var onHoveredRowChanged: ((Int, Int) -> Void)?
+    private(set) var hoveredRow: Int = -1
+    private var hoverTrackingArea: NSTrackingArea?
     private let renameScheduler = FinderLikeRenameScheduler()
     private var dragOccurred = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        setHoveredRow(row(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        setHoveredRow(row(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        setHoveredRow(-1)
+        NSCursor.arrow.set()
+    }
+
+    override func reloadData() {
+        setHoveredRow(-1)
+        super.reloadData()
+    }
+
+    func simulateHoverRowForTesting(_ row: Int) {
+        setHoveredRow(row)
+    }
+
+    private func setHoveredRow(_ newRow: Int) {
+        let clamped = (newRow >= 0 && newRow < numberOfRows) ? newRow : -1
+        let oldRow = hoveredRow
+        guard oldRow != clamped else { return }
+        hoveredRow = clamped
+
+        if oldRow >= 0, oldRow < numberOfRows {
+            (rowView(atRow: oldRow, makeIfNecessary: false) as? WorkspaceGroupedRowView)?.isHovered = false
+            (view(atColumn: 0, row: oldRow, makeIfNecessary: false) as? WorkspaceGroupHeaderView)?.isHovered = false
+        }
+        if clamped >= 0, clamped < numberOfRows {
+            if isHeaderRow?(clamped) == true {
+                (view(atColumn: 0, row: clamped, makeIfNecessary: false) as? WorkspaceGroupHeaderView)?.isHovered = true
+                NSCursor.pointingHand.set()
+            } else {
+                (rowView(atRow: clamped, makeIfNecessary: false) as? WorkspaceGroupedRowView)?.isHovered = true
+                NSCursor.arrow.set()
+            }
+        } else {
+            NSCursor.arrow.set()
+        }
+        onHoveredRowChanged?(oldRow, clamped)
+    }
 
     override func keyDown(with event: NSEvent) {
         renameScheduler.cancel()
@@ -552,6 +993,7 @@ private final class WorkspaceFileTableView: NSTableView {
     func draggingSessionWillBegin() {
         dragOccurred = true
         renameScheduler.cancel()
+        setHoveredRow(-1)
     }
 
     private func nameCell(atRow row: Int, column: Int) -> WorkspaceNameCellView? {
@@ -648,7 +1090,9 @@ private final class WorkspaceGalleryItem: NSCollectionViewItem {
     var representedURL: URL?
 
     override func loadView() {
-        view = NSView()
+        let root = ThemedRootView()
+        root.onAppearanceChanged = { [weak self] in self?.updateSelectionAppearance() }
+        view = root
         view.wantsLayer = true
         view.layer?.cornerRadius = 8
         icon.imageScaling = .scaleProportionallyDown
@@ -678,14 +1122,27 @@ private final class WorkspaceGalleryItem: NSCollectionViewItem {
     }
 
     override var isSelected: Bool {
-        didSet {
-            view.layer?.backgroundColor = isSelected
-                ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.45).cgColor
-                : NSColor.clear.cgColor
+        didSet { updateSelectionAppearance() }
+    }
+
+    private func updateSelectionAppearance() {
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isSelected {
+                view.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
+                view.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.85).cgColor
+                view.layer?.borderWidth = 1.5
+            } else {
+                view.layer?.backgroundColor = NSColor.clear.cgColor
+                view.layer?.borderColor = nil
+                view.layer?.borderWidth = 0
+            }
         }
     }
 
-    func configure(with item: WorkspaceItem) {
+    func configure(
+        with item: WorkspaceItem,
+        fallbackFolderColor: WorkspaceFolderColor? = nil
+    ) {
         representedURL = item.url
         titleLabel.show(item.name)
         titleLabel.toolTip = item.relativePath ?? item.name
@@ -693,8 +1150,14 @@ private final class WorkspaceGalleryItem: NSCollectionViewItem {
             ($0 as NSString).deletingLastPathComponent
         }.flatMap { $0.isEmpty ? nil : $0 } ?? item.typeDescription ?? ""
         detail.toolTip = item.relativePath
-        icon.image = WorkspaceIconProvider.shared.quickIcon(for: item)
-        WorkspaceIconProvider.shared.resolveIcon(for: item) { [weak self] image in
+        icon.image = WorkspaceIconProvider.shared.quickIcon(
+            for: item,
+            fallbackFolderColor: fallbackFolderColor
+        )
+        WorkspaceIconProvider.shared.resolveIcon(
+            for: item,
+            fallbackFolderColor: fallbackFolderColor
+        ) { [weak self] image in
             guard let self, self.representedURL == item.url else { return }
             self.icon.image = image
         }
@@ -813,10 +1276,14 @@ final class WorkspaceBrowserViewController: NSViewController {
     private var pathComponentURLs: [URL] = []
     private var openWithItem = NSMenuItem()
     private var shareItem = NSMenuItem()
+    private var folderColorItem = NSMenuItem()
+    private var folderColorTargetURLs: [URL] = []
     private var openWithURL: URL?
     private var shareURLs: [URL] = []
 
     private var sidebarContainer = NSView()
+    /// すりガラスサイドバーの上に乗せるごく薄い透過ティント層。色なしのときは隠れる。
+    private let sidebarTintVeil = NSView()
     private var sidebarRows: [SidebarRow] = []
     private var finderFavorites: [URL] = []
     private var volumes: [URL] = []
@@ -826,11 +1293,12 @@ final class WorkspaceBrowserViewController: NSViewController {
     private var cloudLocations: [WorkspaceSidebarModel.Item] = []
     private nonisolated(unsafe) var networkPlacesObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var sessionsObserver: (any NSObjectProtocol)?
+    private nonisolated(unsafe) var folderColorObserver: (any NSObjectProtocol)?
     private var sidebarLoadTask: Task<Void, Never>?
     private nonisolated(unsafe) var volumeObservers: [any NSObjectProtocol] = []
     private nonisolated(unsafe) var focusObserver: (any NSObjectProtocol)?
     private var paneIsActive = true
-    private let sidebarTable = NSTableView()
+    private let sidebarTable = WorkspaceSidebarTableView()
     private let fileTable = WorkspaceFileTableView()
     private let galleryView = WorkspaceGalleryCollectionView()
     private let pathField = NSTextField()
@@ -845,20 +1313,24 @@ final class WorkspaceBrowserViewController: NSViewController {
     private let showHiddenButton = NSButton()
     private let searchField = NSSearchField()
     private let searchScopeControl = NSSegmentedControl()
-    private let viewModeControl = NSSegmentedControl()
-    private let backButton = NSButton()
-    private let forwardButton = NSButton()
-    private let upButton = NSButton()
-    private let refreshButton = NSButton()
-    /// この区画の明るさ。押すたびに システム → ライト → ダーク と巡る。
-    private let appearanceButton = NSButton()
+    private let viewModeControl = HoverSegmentedControl()
+    private let backButton = HoverActionButton()
+    private let forwardButton = HoverActionButton()
+    private let upButton = HoverActionButton()
+    private let refreshButton = HoverActionButton()
     /// 窓の色を選ぶボタン。メニューの奥にだけ置くと、在ることに気付かれない。
-    private let tintButton = NSButton()
+    private let tintButton = HoverActionButton()
     /// いまこの窓に付いている色。ボタンの見た目と、開いたメニューの印に使う。
     private var currentTint: WorkspaceWindowTint?
-    private let copyCDButton = NSButton()
-    private let newFolderButton = NSButton()
-    private let newGroupButton = NSButton()
+    /// フォルダ色から自動継承されているときの出どころフォルダ名。
+    private var inheritedTintSourceName: String?
+    /// 現在のフォルダ（または祖先）に継承元の色があるか。
+    private var hasInheritedTintOption = false
+    /// この窓だけ自動継承を無効化しているか。
+    private var isInheritedTintSuppressed = false
+    private let copyCDButton = HoverActionButton()
+    private let newFolderButton = HoverActionButton()
+    private let newGroupButton = HoverActionButton()
     private let statusLabel = NSTextField(labelWithString: "")
     /// サイドバーの幅を押し戻している最中か。再入を止めるための印。
     private var isClampingSidebar = false
@@ -897,6 +1369,7 @@ final class WorkspaceBrowserViewController: NSViewController {
         if let focusObserver { NotificationCenter.default.removeObserver(focusObserver) }
         if let networkPlacesObserver { NotificationCenter.default.removeObserver(networkPlacesObserver) }
         if let sessionsObserver { NotificationCenter.default.removeObserver(sessionsObserver) }
+        if let folderColorObserver { NotificationCenter.default.removeObserver(folderColorObserver) }
     }
 
     var currentDirectory: URL { navigator.currentDirectory }
@@ -906,6 +1379,20 @@ final class WorkspaceBrowserViewController: NSViewController {
     var fileTableForTesting: NSTableView { fileTable }
     var galleryViewForTesting: NSCollectionView { galleryView }
     var sidebarTableForTesting: NSTableView { sidebarTable }
+    var viewModeControlForTesting: HoverSegmentedControl { viewModeControl }
+
+    func simulateHoverFileRowForTesting(_ row: Int) {
+        fileTable.simulateHoverRowForTesting(row)
+    }
+
+    func quickActionButtonsForTesting(atRow row: Int) -> (color: HoverActionButton, group: HoverActionButton, visible: Bool)? {
+        let col = fileTable.column(withIdentifier: Column.name)
+        guard col >= 0,
+              let cell = fileTable.view(atColumn: col, row: row, makeIfNecessary: true) as? WorkspaceNameCellView else {
+            return nil
+        }
+        return (cell.quickColorButtonForTesting, cell.quickGroupButtonForTesting, cell.areQuickActionsVisibleForTesting)
+    }
     /// サイドバーで、そのフォルダが何行目か。
     func sidebarRowForTesting(named name: String) -> Int? {
         sidebarRows.indices.first { row in
@@ -928,29 +1415,51 @@ final class WorkspaceBrowserViewController: NSViewController {
         }
     }
 
-    private func configureAppearanceButton() {
-        configureNavigationButton(
-            appearanceButton,
-            symbol: preferences.browserAppearance.symbolName,
-            action: #selector(cycleAppearance),
-            label: "ファイル一覧の明るさ"
-        )
-        refreshAppearanceButton()
+    /// サイドバーが macOS ネイティブのすりガラスを使っているか。
+    var hasSidebarVisualEffectForTesting: Bool {
+        guard let effect = sidebarContainer as? NSVisualEffectView else { return false }
+        return effect.superview != nil && effect.material == .sidebar
     }
-
     /// 色を選んだ。掛けるのはウインドウの仕事なので、窓へ渡す。
     ///
     /// ペインは自分の額縁しか塗れないが、色はタイトルバーや反対側のペイン、
     /// ターミナルにも掛かる。ここで自分だけ塗ると、窓の中で色が食い違う。
     var onSelectTint: ((WorkspaceWindowTint?) -> Void)?
+    /// フォルダ色からの自動継承を、このウインドウだけ外す。
+    var onSuppressInheritedTint: (() -> Void)?
+    /// ウインドウのグループ指定や一括操作メニューを色メニューへ合流させる。
+    var windowGroupMenuItemsProvider: (() -> [NSMenuItem])?
 
     private func configureTintButton() {
         configureNavigationButton(
             tintButton,
             symbol: "circle",
             action: #selector(showTintMenu),
-            label: "このウインドウの色"
+            label: "このウインドウの色",
+            hint: nil
         )
+        tintButton.hoverHintProvider = { [weak self] in
+            guard let self else { return nil }
+            if let tint = self.currentTint {
+                if let source = self.inheritedTintSourceName {
+                    return WorkspaceHoverHint(
+                        "ウインドウの色：\(tint.title)",
+                        detail: "フォルダ「\(source)」から自動継承 — クリックで変更・解除",
+                        demo: .windowTint
+                    )
+                }
+                return WorkspaceHoverHint(
+                    "ウインドウの色：\(tint.title)",
+                    detail: "クリックで6色から変更・色なしへ切替",
+                    demo: .windowTint
+                )
+            }
+            return WorkspaceHoverHint(
+                "ウインドウの色",
+                detail: "複数窓を見分ける色（6色）を設定 — 親フォルダ色から自動継承も対応",
+                demo: .windowTint
+            )
+        }
         refreshTintButton()
     }
 
@@ -962,9 +1471,15 @@ final class WorkspaceBrowserViewController: NSViewController {
         tintButton.setAccessibilityLabel("このウインドウの色")
         // 色そのものを見せる絵なので、ボタンの色付けに塗り潰させない。
         tintButton.contentTintColor = nil
-        tintButton.toolTip = currentTint
-            .map { "このウインドウの色：\($0.title)（押すと選び直せます）" }
-            ?? "このウインドウの色：なし（押すと選べます）"
+        if let tint = currentTint {
+            if let source = inheritedTintSourceName {
+                tintButton.toolTip = "このウインドウの色：\(tint.title)（フォルダ「\(source)」から自動継承・押すと変更）"
+            } else {
+                tintButton.toolTip = "このウインドウの色：\(tint.title)（押すと選び直せます）"
+            }
+        } else {
+            tintButton.toolTip = "このウインドウの色：なし（押すと選べます）"
+        }
     }
 
     /// 押した場所から色の一覧を出す。
@@ -972,28 +1487,58 @@ final class WorkspaceBrowserViewController: NSViewController {
     /// 6色しかないので、階層を作らずその場に全部並べる。見本を添えるのは、
     /// 名前（藍鼠・苔・小豆…）だけでは何色か分からないため。
     @objc private func showTintMenu() {
+        presentTintMenu(anchoredTo: tintButton)
+    }
+
+    func presentTintMenu(anchoredTo anchor: NSView) {
         let menu = NSMenu(title: "このウインドウの色")
-        let none = NSMenuItem(title: "色なし", action: #selector(pickTint(_:)), keyEquivalent: "")
-        none.target = self
-        none.representedObject = ""
-        none.image = WorkspaceWindowTintPalette.buttonImage(for: nil)
-        none.state = currentTint == nil ? .on : .off
-        menu.addItem(none)
+        if hasInheritedTintOption {
+            let autoTitle = inheritedTintSourceName
+                .map { "自動（フォルダ「\($0)」から継承）" }
+                ?? "自動（フォルダの色を引き継ぐ）"
+            let autoItem = NSMenuItem(title: autoTitle, action: #selector(pickTint(_:)), keyEquivalent: "")
+            autoItem.target = self
+            autoItem.representedObject = ""
+            autoItem.image = WorkspaceWindowTintPalette.buttonImage(for: nil)
+            autoItem.state = (inheritedTintSourceName != nil && !isInheritedTintSuppressed) ? .on : .off
+            menu.addItem(autoItem)
+
+            let suppressItem = NSMenuItem(
+                title: "色なし（この窓だけ外す）",
+                action: #selector(suppressInheritedTint),
+                keyEquivalent: ""
+            )
+            suppressItem.target = self
+            suppressItem.state = isInheritedTintSuppressed ? .on : .off
+            menu.addItem(suppressItem)
+        } else {
+            let none = NSMenuItem(title: "色なし", action: #selector(pickTint(_:)), keyEquivalent: "")
+            none.target = self
+            none.representedObject = ""
+            none.image = WorkspaceWindowTintPalette.buttonImage(for: nil)
+            none.state = currentTint == nil ? .on : .off
+            menu.addItem(none)
+        }
         menu.addItem(.separator())
+        let isManual = inheritedTintSourceName == nil && !isInheritedTintSuppressed
         for tint in WorkspaceWindowTint.allCases {
             let item = NSMenuItem(title: tint.title, action: #selector(pickTint(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = tint.rawValue
             item.image = WorkspaceWindowTintPalette.swatch(for: tint)
-            item.state = currentTint == tint ? .on : .off
+            item.state = (isManual && currentTint == tint) ? .on : .off
             menu.addItem(item)
+        }
+        if let extraItems = windowGroupMenuItemsProvider?(), !extraItems.isEmpty {
+            menu.addItem(.separator())
+            extraItems.forEach(menu.addItem)
         }
         // ボタンの真下に開く。押した指の位置と出る場所がずれると、
         // どのボタンのメニューなのか分からなくなる。
         menu.popUp(
             positioning: nil,
-            at: NSPoint(x: 0, y: tintButton.bounds.height + 4),
-            in: tintButton
+            at: NSPoint(x: 0, y: anchor.bounds.height + 4),
+            in: anchor
         )
     }
 
@@ -1002,35 +1547,53 @@ final class WorkspaceBrowserViewController: NSViewController {
         onSelectTint?(WorkspaceWindowTint.decoded(raw.isEmpty ? nil : raw))
     }
 
-    private func refreshAppearanceButton() {
-        let mode = preferences.browserAppearance
-        appearanceButton.image = NSImage(
-            systemSymbolName: mode.symbolName,
-            accessibilityDescription: "ファイル一覧の明るさ"
-        )
-        appearanceButton.toolTip = "ファイル一覧の明るさ：\(mode.title)（押すと切り替え）"
-    }
-
-    @objc private func cycleAppearance() {
-        preferences.browserAppearance = preferences.browserAppearance.next
-        NotificationCenter.default.post(name: .workspaceAppearanceDidChange, object: nil)
+    @objc private func suppressInheritedTint() {
+        onSuppressInheritedTint?()
     }
 
     /// 明るさを選び直したときに掛け替える。
     func applyAppearance() {
-        refreshAppearanceButton()
         view.appearance = preferences.browserAppearance.nsAppearance
         themePainter.appearance = view.appearance
         themePainter.repaint()
+        updateSidebarTintVeil()
+        fileTable.reloadData()
+        sidebarTable.reloadData()
+        galleryView.reloadData()
+        mapView.needsDisplay = true
     }
 
     /// このペインの額縁に、ウインドウの目印の色を掛ける。
-    func applyTint(_ tint: WorkspaceWindowTint?) {
+    func applyTint(
+        _ tint: WorkspaceWindowTint?,
+        inheritedSourceName: String? = nil,
+        hasInheritedOption: Bool = false,
+        isSuppressed: Bool = false
+    ) {
         currentTint = tint
+        inheritedTintSourceName = inheritedSourceName
+        hasInheritedTintOption = hasInheritedOption
+        isInheritedTintSuppressed = isSuppressed
         refreshTintButton()
         themePainter.tint = tint
         themePainter.tintStrength = preferences.windowTintStrength
         themePainter.repaint()
+        updateSidebarTintVeil()
+    }
+
+    private func updateSidebarTintVeil() {
+        guard let tint = currentTint else {
+            sidebarTintVeil.isHidden = true
+            sidebarTintVeil.layer?.backgroundColor = NSColor.clear.cgColor
+            return
+        }
+        // すりガラスの透け感を保ったまま、ほのかに色味を添える。
+        let alpha = 0.04 + 0.12 * CGFloat(WorkspaceWindowTint.clampedStrength(preferences.windowTintStrength))
+        sidebarTintVeil.isHidden = false
+        sidebarTintVeil.layer?.backgroundColor = WorkspaceWindowTintPalette
+            .color(for: tint)
+            .withAlphaComponent(alpha)
+            .cgColor
     }
 
     override func loadView() {
@@ -1038,7 +1601,10 @@ final class WorkspaceBrowserViewController: NSViewController {
         // ターミナルとは別に明るさを選べる。
         root.appearance = preferences.browserAppearance.nsAppearance
         themePainter.appearance = root.appearance
-        root.onAppearanceChanged = { [weak self] in self?.themePainter.repaint() }
+        root.onAppearanceChanged = { [weak self] in
+            self?.themePainter.repaint()
+            self?.updateSidebarTintVeil()
+        }
         themePainter.register(root) { IntegratedPanelTheme.background }
         view = root
 
@@ -1164,6 +1730,18 @@ final class WorkspaceBrowserViewController: NSViewController {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshServerStates() }
         }
+        folderColorObserver = NotificationCenter.default.addObserver(
+            forName: .workspaceFolderColorDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let senderID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
+            let urls = (notification.userInfo?["urls"] as? [URL]) ?? []
+            MainActor.assumeIsolated {
+                guard let self, senderID != ObjectIdentifier(self) else { return }
+                self.handleExternalFolderColorChange(urls: urls)
+            }
+        }
     }
 
     override func viewDidLayout() {
@@ -1194,8 +1772,23 @@ final class WorkspaceBrowserViewController: NSViewController {
     private static let minimumFileAreaWidth: CGFloat = 320
 
     private func makeSidebar() -> NSView {
-        let root = NSView()
-        themePainter.register(root, role: .frame) { IntegratedPanelTheme.sidebar }
+        // 本物の Finder と同じすりガラス素材を使う。単色グレーのベタ塗りをやめ、
+        // macOS のライト／ダーク・Liquid Glass と自然に馴染ませる。
+        let root = NSVisualEffectView()
+        root.material = .sidebar
+        root.blendingMode = .behindWindow
+        root.state = .followsWindowActiveState
+
+        sidebarTintVeil.wantsLayer = true
+        sidebarTintVeil.isHidden = true
+        sidebarTintVeil.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(sidebarTintVeil)
+        NSLayoutConstraint.activate([
+            sidebarTintVeil.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sidebarTintVeil.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sidebarTintVeil.topAnchor.constraint(equalTo: root.topAnchor),
+            sidebarTintVeil.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
 
         let title = NSTextField(labelWithString: "WORKSPACE")
         title.font = .systemFont(ofSize: 11, weight: .semibold)
@@ -1224,6 +1817,10 @@ final class WorkspaceBrowserViewController: NSViewController {
         sidebarTable.style = .inset
         sidebarTable.delegate = self
         sidebarTable.dataSource = self
+        sidebarTable.isHeaderRow = { [weak self] row in
+            guard let self else { return false }
+            return self.tableView(self.sidebarTable, isGroupRow: row)
+        }
         sidebarTable.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("sidebar")))
         sidebarTable.registerForDraggedTypes([.fileURL])
         scroll.documentView = sidebarTable
@@ -1332,7 +1929,8 @@ final class WorkspaceBrowserViewController: NSViewController {
     /// froze the app on protected folders.
     private func makeRibbon() -> NSView {
         let bar = NSView()
-        themePainter.register(bar, role: .frame) { IntegratedPanelTheme.header }
+        // 地は濁さずネイティブのニュートラル面を保つ（ウインドウ色は L 字帯とピルで示す）。
+        themePainter.register(bar) { IntegratedPanelTheme.header }
 
         ribbonPath.pathStyle = .standard
         ribbonPath.controlSize = .small
@@ -1397,7 +1995,7 @@ final class WorkspaceBrowserViewController: NSViewController {
         progress.style = .spinning
         progress.controlSize = .small
         progress.isDisplayedWhenStopped = false
-        let terminalButton = NSButton(
+        let terminalButton = HoverActionButton(
             title: "⌘J  TERMINAL",
             target: self,
             action: #selector(toggleTerminal)
@@ -1405,6 +2003,12 @@ final class WorkspaceBrowserViewController: NSViewController {
         terminalButton.isBordered = false
         terminalButton.font = .systemFont(ofSize: 10.5, weight: .medium)
         terminalButton.contentTintColor = IntegratedPanelTheme.secondaryText
+        terminalButton.hoverHint = WorkspaceHoverHint(
+            "ターミナルを開閉",
+            shortcut: "⌘J",
+            detail: "このフォルダで動く統合ターミナルを表示／隠す",
+            demo: .drawerToggle
+        )
 
         [
             ribbonPath, statusLabel, progress,
@@ -1615,13 +2219,17 @@ final class WorkspaceBrowserViewController: NSViewController {
         func add(_ label: String, _ action: Selector) {
             let item = NSMenuItem(title: label, action: action, keyEquivalent: "")
             item.target = self
+            item.representedObject = name
             menu.addItem(item)
         }
-        add("「\(name)」の中身を全部選択", #selector(selectGroupMembers))
+        add("「\(name)」の中身を全部選択", #selector(selectGroupMembers(_:)))
+        let colorItem = NSMenuItem(title: "グループの色", action: nil, keyEquivalent: "")
+        colorItem.submenu = makeGroupColorMenu(forGroupNamed: name)
+        menu.addItem(colorItem)
         menu.addItem(.separator())
-        add("名前を変更…", #selector(renameContextGroup))
-        add("上へ", #selector(moveContextGroupUp))
-        add("下へ", #selector(moveContextGroupDown))
+        add("名前を変更…", #selector(renameContextGroup(_:)))
+        add("上へ", #selector(moveContextGroupUp(_:)))
+        add("下へ", #selector(moveContextGroupDown(_:)))
 
         // 「A ∈ B」を作る口。自分と自分の子孫は親にできない（輪になる）。
         let nestItem = NSMenuItem(title: "このグループを入れる先", action: nil, keyEquivalent: "")
@@ -1635,7 +2243,7 @@ final class WorkspaceBrowserViewController: NSViewController {
                     keyEquivalent: ""
                 )
                 item.target = self
-                item.representedObject = candidate
+                item.representedObject = [name, candidate]
                 item.state = groups.groups.first { $0.name == name }?.parent == candidate ? .on : .off
                 nestMenu.addItem(item)
             }
@@ -1645,10 +2253,11 @@ final class WorkspaceBrowserViewController: NSViewController {
                 nestMenu.addItem(.separator())
                 let lift = NSMenuItem(
                     title: "外へ出す（最上位へ）",
-                    action: #selector(unnestContextGroup),
+                    action: #selector(unnestContextGroup(_:)),
                     keyEquivalent: ""
                 )
                 lift.target = self
+                lift.representedObject = name
                 nestMenu.addItem(lift)
             }
         }
@@ -1660,24 +2269,67 @@ final class WorkspaceBrowserViewController: NSViewController {
         let lost = itemGroups?.missingMembers(amongNames: presentNames)[name] ?? []
         if !lost.isEmpty {
             menu.addItem(.separator())
-            add("見つからない\(lost.count)件を外す…", #selector(pruneContextGroupMissing))
+            add("見つからない\(lost.count)件を外す…", #selector(pruneContextGroupMissing(_:)))
         }
 
         menu.addItem(.separator())
-        add("このグループを解除…", #selector(removeContextGroup))
+        add("このグループを解除…", #selector(removeContextGroup(_:)))
         return menu
     }
 
-    @objc private func selectGroupMembers() {
-        guard let name = contextGroupName, let groups = itemGroups else { return }
+    @objc private func selectGroupMembers(_ sender: NSMenuItem) {
+        guard let name = (sender.representedObject as? String) ?? contextGroupName,
+              let groups = itemGroups else { return }
         let urls = displayedItems
             .filter { groups.groupNames(for: $0.name).contains(name) }
             .map(\.url)
         restoreFlatSelection(urls)
     }
 
-    @objc private func renameContextGroup() {
-        guard let name = contextGroupName else { return }
+    private func makeGroupColorMenu(forGroupNamed name: String) -> NSMenu {
+        let currentColor = itemGroups?.groups.first(where: { $0.name == name })?.folderColor
+        let submenu = NSMenu(title: "グループの色")
+
+        let auto = NSMenuItem(
+            title: "自動（既定）",
+            action: #selector(pickGroupColor(_:)),
+            keyEquivalent: ""
+        )
+        auto.target = self
+        auto.tag = 0
+        auto.representedObject = name
+        auto.image = WorkspaceFolderColorPalette.menuSwatch(for: nil)
+        auto.state = currentColor == nil ? .on : .off
+        submenu.addItem(auto)
+        submenu.addItem(.separator())
+
+        for color in WorkspaceFolderColor.allCases {
+            let item = NSMenuItem(
+                title: color.title,
+                action: #selector(pickGroupColor(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.tag = color.labelNumber
+            item.representedObject = name
+            item.image = WorkspaceFolderColorPalette.menuSwatch(for: color)
+            item.state = currentColor == color ? .on : .off
+            submenu.addItem(item)
+        }
+        return submenu
+    }
+
+    @objc private func pickGroupColor(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        let chosen = WorkspaceFolderColor(labelNumber: sender.tag)
+        let actionName = chosen.map { "「\(name)」の色を\($0.title)に変更" } ?? "「\(name)」の色を自動に戻す"
+        mutateGroups(actionName: actionName) { groups in
+            groups.setColor(chosen, for: name)
+        }
+    }
+
+    @objc private func renameContextGroup(_ sender: NSMenuItem) {
+        guard let name = (sender.representedObject as? String) ?? contextGroupName else { return }
         guard let newName = askForGroupName(
             title: "グループの名前を変更",
             message: "「\(name)」の新しい名前を入れてください。フォルダは動きません。",
@@ -1702,25 +2354,32 @@ final class WorkspaceBrowserViewController: NSViewController {
     }
 
     @objc private func nestContextGroup(_ sender: NSMenuItem) {
-        guard let name = contextGroupName,
-              let parent = sender.representedObject as? String else { return }
+        let pair = sender.representedObject as? [String]
+        guard let name = (pair?.count == 2 ? pair?[0] : contextGroupName),
+              let parent = (pair?.count == 2 ? pair?[1] : sender.representedObject as? String)
+        else { return }
         mutateGroups(actionName: "「\(name)」を「\(parent)」に入れる") { groups in
             groups.nest(name, inside: parent)
         }
     }
 
-    @objc private func unnestContextGroup() {
-        guard let name = contextGroupName else { return }
+    @objc private func unnestContextGroup(_ sender: NSMenuItem) {
+        guard let name = (sender.representedObject as? String) ?? contextGroupName else { return }
         mutateGroups(actionName: "「\(name)」を外へ出す") { groups in
             groups.nest(name, inside: nil)
         }
     }
 
-    @objc private func moveContextGroupUp() { moveContextGroup(by: -1) }
-    @objc private func moveContextGroupDown() { moveContextGroup(by: 1) }
+    @objc private func moveContextGroupUp(_ sender: NSMenuItem) {
+        moveContextGroup(named: (sender.representedObject as? String) ?? contextGroupName, by: -1)
+    }
 
-    private func moveContextGroup(by offset: Int) {
-        guard let name = contextGroupName else { return }
+    @objc private func moveContextGroupDown(_ sender: NSMenuItem) {
+        moveContextGroup(named: (sender.representedObject as? String) ?? contextGroupName, by: 1)
+    }
+
+    private func moveContextGroup(named name: String?, by offset: Int) {
+        guard let name else { return }
         mutateGroups(actionName: "グループの並びを変える") { groups in
             groups.move(name, by: offset)
         }
@@ -1728,8 +2387,9 @@ final class WorkspaceBrowserViewController: NSViewController {
 
     /// グループを解く。中のものはグループから外れるだけで、フォルダは一つも減らない。
     /// それでも確かめるのは、グループの定義そのものが手で作った資産だから。
-    @objc private func removeContextGroup() {
-        guard let name = contextGroupName, let groups = itemGroups else { return }
+    @objc private func removeContextGroup(_ sender: NSMenuItem) {
+        guard let name = (sender.representedObject as? String) ?? contextGroupName,
+              let groups = itemGroups else { return }
         let count = displayedItems.filter { groups.groupNames(for: $0.name).contains(name) }.count
 
         let alert = NSAlert()
@@ -1903,11 +2563,36 @@ final class WorkspaceBrowserViewController: NSViewController {
 
     private func makeNavigationBar() -> NSView {
         let bar = NSView()
-        themePainter.register(bar, role: .frame) { IntegratedPanelTheme.header }
-        configureNavigationButton(backButton, symbol: "chevron.left", action: #selector(goBack), label: "戻る")
-        configureNavigationButton(forwardButton, symbol: "chevron.right", action: #selector(goForward), label: "進む")
-        configureNavigationButton(upButton, symbol: "arrow.up", action: #selector(goUp), label: "親フォルダ")
-        configureNavigationButton(refreshButton, symbol: "arrow.clockwise", action: #selector(refresh), label: "再読み込み")
+        // ツールバーの地は濁さずニュートラルに保ち、文字・アイコンの視認性を最優先する。
+        themePainter.register(bar) { IntegratedPanelTheme.header }
+        configureNavigationButton(
+            backButton,
+            symbol: "chevron.left",
+            action: #selector(goBack),
+            label: "戻る",
+            hint: WorkspaceHoverHint("戻る", shortcut: "⌘[", detail: "直前に見ていたフォルダへ戻る")
+        )
+        configureNavigationButton(
+            forwardButton,
+            symbol: "chevron.right",
+            action: #selector(goForward),
+            label: "進む",
+            hint: WorkspaceHoverHint("進む", shortcut: "⌘]", detail: "戻った先のフォルダへ進む")
+        )
+        configureNavigationButton(
+            upButton,
+            symbol: "arrow.up",
+            action: #selector(goUp),
+            label: "親フォルダ",
+            hint: WorkspaceHoverHint("親フォルダへ", shortcut: "⌘↑", detail: "1つ上の階層を開く")
+        )
+        configureNavigationButton(
+            refreshButton,
+            symbol: "arrow.clockwise",
+            action: #selector(refresh),
+            label: "再読み込み",
+            hint: WorkspaceHoverHint("再読み込み", shortcut: "⌘R", detail: "このフォルダの内容を最新に更新")
+        )
         // The address bar's raw text breaks in a shell on spaces, parentheses
         // and quotes, so the terminal-ready form gets its own visible button
         // right next to where people were copying by hand.
@@ -1915,33 +2600,44 @@ final class WorkspaceBrowserViewController: NSViewController {
             copyCDButton,
             symbol: "terminal",
             action: #selector(copyCDFromButton),
-            label: "“cd” コマンドをコピー — Terminalに貼るだけで移動"
+            label: "“cd” コマンドをコピー — Terminalに貼るだけで移動",
+            hint: WorkspaceHoverHint("“cd” コマンドをコピー", detail: "ターミナルに貼るだけでこのフォルダへ移動", demo: .copyCD)
         )
-        configureNavigationButton(newFolderButton, symbol: "folder.badge.plus", action: #selector(createFolder), label: "新規フォルダ")
-        // 選んで押すだけでグループができる導線。右クリックのメニューと地図の枠にも
-        // 入口はあるが、どちらも「知っている人」しか辿れない。ここは見えている。
         configureNavigationButton(
-            newGroupButton,
-            symbol: "rectangle.stack.badge.plus",
-            action: #selector(createGroupWithSelection),
-            label: "選んだものでグループを作る"
+            newFolderButton,
+            symbol: "folder.badge.plus",
+            action: #selector(createFolder),
+            label: "新規フォルダ",
+            hint: WorkspaceHoverHint("新規フォルダ", shortcut: "⇧⌘N", detail: "この場所に新しいフォルダを作成")
         )
+        // グループ機能の入口。アイコンだけ＋未選択時無効だと存在に気づけないため、
+        // ラベル付きのメニューボタンとして常時開けるようにする。
+        configureGroupToolbarButton()
 
         // セグメントの並びは WorkspaceViewMode.allCases と一対一。片方だけ足すと
         // 選択の対応がずれる。
         viewModeControl.segmentCount = WorkspaceViewMode.allCases.count
-        let symbols = ["list.bullet", "rectangle.split.3x1", "square.grid.2x2", "point.3.connected.trianglepath.dotted"]
-        for (index, symbol) in symbols.enumerated() {
+        let viewModeSpecs: [(symbol: String, title: String, shortcut: String, detail: String, demo: WorkspaceHoverDemo)] = [
+            ("list.bullet", "リスト表示", "⌘2", "詳細列とグループ見出し付きで一覧表示", .viewList),
+            ("rectangle.split.3x1", "カラム表示", "⌘3", "階層を横に辿って素早く移動", .viewColumn),
+            ("square.grid.2x2", "ギャラリー表示", "⌘4", "サムネイルを大きく並べて確認", .viewGallery),
+            ("point.3.connected.trianglepath.dotted", "マップ表示", "⌘5", "グループを島として空間配置・俯瞰", .viewMap)
+        ]
+        for (index, spec) in viewModeSpecs.enumerated() {
             viewModeControl.setImage(
-                NSImage(systemSymbolName: symbol, accessibilityDescription: "表示モード"),
+                NSImage(systemSymbolName: spec.symbol, accessibilityDescription: spec.title),
                 forSegment: index
             )
             viewModeControl.setWidth(25, forSegment: index)
         }
+        viewModeControl.segmentHintProvider = { index in
+            guard viewModeSpecs.indices.contains(index) else { return nil }
+            let spec = viewModeSpecs[index]
+            return WorkspaceHoverHint(spec.title, shortcut: spec.shortcut, detail: spec.detail, demo: spec.demo)
+        }
         viewModeControl.trackingMode = .selectOne
         viewModeControl.target = self
         viewModeControl.action = #selector(viewModeChanged)
-        viewModeControl.toolTip = "リスト／カラム／ギャラリー／マップ"
 
         searchScopeControl.segmentCount = 2
         searchScopeControl.setLabel("直下", forSegment: 0)
@@ -1990,12 +2686,12 @@ final class WorkspaceBrowserViewController: NSViewController {
         // ボタンと検索は同じ行に置く。住所欄が自分の行を持ったので、上の行に残るのは
         // 幅を大して要らないものだけになった。狭いときは検索が縮む——ボタンは的として
         // 縮められないので、縮む役はこちらが持つ。
-        configureAppearanceButton()
+        // 外観（ライト／ダーク）は設定（⌘,）へ集約し、ツールバーの 3 段階ボタンは外す。
         configureTintButton()
         let navigationStack = NSStackView(views: [
             backButton, forwardButton, upButton, copyCDButton,
             refreshButton, newFolderButton, newGroupButton,
-            appearanceButton, tintButton, viewModeControl
+            tintButton, viewModeControl
         ])
         navigationStack.orientation = .horizontal
         navigationStack.alignment = .centerY
@@ -2045,10 +2741,11 @@ final class WorkspaceBrowserViewController: NSViewController {
     }
 
     private func configureNavigationButton(
-        _ button: NSButton,
+        _ button: HoverActionButton,
         symbol: String,
         action: Selector,
-        label: String
+        label: String,
+        hint: WorkspaceHoverHint?
     ) {
         button.title = ""
         button.isBordered = false
@@ -2058,7 +2755,9 @@ final class WorkspaceBrowserViewController: NSViewController {
         button.target = self
         button.action = action
         button.toolTip = label
+        button.hoverHint = hint
         button.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 26).isActive = true
     }
 
     /// Split out so the column geometry can be exercised without a window: the
@@ -2158,7 +2857,7 @@ final class WorkspaceBrowserViewController: NSViewController {
         // 同じ束がフォルダを開くたび明るくなったり暗くなったりする。
         fileTable.usesAlternatingRowBackgroundColors = false
         fileTable.backgroundColor = IntegratedPanelTheme.background
-        fileTable.gridColor = IntegratedPanelTheme.border.withAlphaComponent(0.55)
+        fileTable.gridColor = IntegratedPanelTheme.gridLine
         fileTable.allowsMultipleSelection = true
         fileTable.allowsEmptySelection = true
         fileTable.columnAutoresizingStyle = Self.fileColumnAutoresizing
@@ -2176,6 +2875,9 @@ final class WorkspaceBrowserViewController: NSViewController {
         fileTable.groupMenuProvider = { [weak self] row in self?.groupHeaderMenu(forRow: row) }
         fileTable.onRenameRequested = { [weak self] row in
             self?.beginListRename(at: row)
+        }
+        fileTable.onHoveredRowChanged = { [weak self] oldRow, newRow in
+            self?.handleFileTableHoverChange(from: oldRow, to: newRow)
         }
 
         let scroll = NSScrollView()
@@ -2209,6 +2911,10 @@ final class WorkspaceBrowserViewController: NSViewController {
         add("情報を見る", #selector(showInfo))
         add("Finderで表示", #selector(revealSelectionInFinder))
         add("サイドバーにピン留め", #selector(togglePin))
+        // Populated in menuWillOpen: 選んだフォルダに付いている色へチェックを入れる。
+        folderColorItem = NSMenuItem(title: "フォルダの色", action: nil, keyEquivalent: "")
+        folderColorItem.submenu = NSMenu()
+        menu.addItem(folderColorItem)
         // Populated in menuWillOpen: どのグループがあるかはフォルダごとに違う。
         addToGroupItem = NSMenuItem(title: "グループに入れる", action: nil, keyEquivalent: "")
         addToGroupItem.submenu = NSMenu()
@@ -2321,6 +3027,181 @@ final class WorkspaceBrowserViewController: NSViewController {
         service.perform(withItems: shareURLs)
     }
 
+    /// 選んだフォルダ（未選択なら現在フォルダ）に対する「フォルダの色」サブメニューを組む。
+    private func rebuildFolderColorSubmenu(for selection: [WorkspaceItem]) {
+        let targets: [URL]
+        if selection.isEmpty {
+            let current = navigator.currentDirectory
+            let isPackage = (try? current.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
+            targets = isPackage ? [] : [current]
+        } else {
+            targets = selection.filter(\.isColorableFolder).map(\.url)
+        }
+        guard !targets.isEmpty else {
+            folderColorItem.isEnabled = false
+            folderColorItem.submenu = NSMenu()
+            return
+        }
+        folderColorItem.isEnabled = true
+        folderColorItem.submenu = makeFolderColorMenu(for: targets)
+    }
+
+    private func makeFolderColorMenu(for targets: [URL]) -> NSMenu {
+        folderColorTargetURLs = targets
+        let currentColors = targets.map { fileService.folderColor(of: $0) }
+        let submenu = NSMenu(title: "フォルダの色")
+
+        func state(for option: WorkspaceFolderColor?) -> NSControl.StateValue {
+            let matches = currentColors.filter { $0 == option }.count
+            if matches == currentColors.count { return .on }
+            if matches > 0 { return .mixed }
+            return .off
+        }
+
+        let none = NSMenuItem(
+            title: "色なし",
+            action: #selector(pickFolderColor(_:)),
+            keyEquivalent: ""
+        )
+        none.target = self
+        none.tag = 0
+        none.image = WorkspaceFolderColorPalette.menuSwatch(for: nil)
+        none.state = state(for: nil)
+        submenu.addItem(none)
+        submenu.addItem(.separator())
+
+        for color in WorkspaceFolderColor.allCases {
+            let item = NSMenuItem(
+                title: color.title,
+                action: #selector(pickFolderColor(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.tag = color.labelNumber
+            item.image = WorkspaceFolderColorPalette.menuSwatch(for: color)
+            item.state = state(for: color)
+            submenu.addItem(item)
+        }
+        return submenu
+    }
+
+    @objc private func pickFolderColor(_ sender: NSMenuItem) {
+        let chosen = WorkspaceFolderColor(labelNumber: sender.tag)
+        let targets = folderColorTargetURLs
+        guard !targets.isEmpty else { return }
+        let actionName = chosen.map { "フォルダの色を「\($0.title)」に変更" } ?? "フォルダの色を解除"
+        applyFolderColors(
+            targets.map { (url: $0, color: chosen) },
+            actionName: actionName
+        )
+    }
+
+    /// フォルダの色をまとめて変更し、Undo・他ウインドウ・サイドバー・各表示モードへ即座に反映する。
+    func applyFolderColors(
+        _ changes: [(url: URL, color: WorkspaceFolderColor?)],
+        actionName: String
+    ) {
+        guard !changes.isEmpty else { return }
+        let labels = NSWorkspace.shared.fileLabels
+        var previous: [(url: URL, color: WorkspaceFolderColor?)] = []
+        var succeeded: [URL: WorkspaceFolderColor?] = [:]
+        var firstError: Error?
+
+        for change in changes {
+            let standardized = change.url.standardizedFileURL
+            let oldColor = fileService.folderColor(of: standardized)
+            do {
+                try fileService.setFolderColor(
+                    change.color,
+                    on: standardized,
+                    localizedFileLabels: labels
+                )
+                previous.append((url: standardized, color: oldColor))
+                succeeded[standardized] = change.color
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+
+        if let firstError {
+            presentError(title: "フォルダの色を変更できませんでした", message: firstError.localizedDescription)
+        }
+        guard !succeeded.isEmpty else { return }
+
+        let changedURLs = Array(succeeded.keys)
+        WorkspaceIconProvider.shared.invalidate(urls: changedURLs)
+        updateDisplayedFolderColors(succeeded)
+
+        if let undoManager = workspaceUndoManager {
+            undoManager.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    target.applyFolderColors(previous, actionName: actionName)
+                }
+            }
+            undoManager.setActionName(actionName)
+        }
+
+        NotificationCenter.default.post(
+            name: .workspaceFolderColorDidChange,
+            object: self,
+            userInfo: ["urls": changedURLs]
+        )
+    }
+
+    private func handleExternalFolderColorChange(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        var updates: [URL: WorkspaceFolderColor?] = [:]
+        for url in urls {
+            let standardized = url.standardizedFileURL
+            updates[standardized] = fileService.folderColor(of: standardized)
+        }
+        WorkspaceIconProvider.shared.invalidate(urls: Array(updates.keys))
+        updateDisplayedFolderColors(updates)
+    }
+
+    private func updateDisplayedFolderColors(_ updates: [URL: WorkspaceFolderColor?]) {
+        var listChanged = false
+        for index in allItems.indices {
+            let url = allItems[index].url
+            if let newColor = updates[url], allItems[index].folderColor != newColor {
+                allItems[index] = allItems[index].withFolderColor(newColor)
+                listChanged = true
+            }
+        }
+        if listChanged {
+            applyFilterAndSort()
+        }
+        let parentDirs = Set(updates.keys.map { $0.deletingLastPathComponent().standardizedFileURL })
+        for parent in parentDirs {
+            columnView.reload(directory: parent)
+        }
+        if sidebarRows.contains(where: {
+            if case .item(let item) = $0 { return updates.keys.contains(item.url.standardizedFileURL) }
+            return false
+        }) {
+            sidebarTable.reloadData()
+            updateSidebarSelection()
+        }
+    }
+
+    /// サイドバーの項目がローカルの通常フォルダかどうか。マウント済み共有やボリューム根は
+    /// メタデータ読み出しで詰まらせないため除外する。
+    private func isLocalColorableSidebarFolder(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        if path == "/" { return false }
+        if volumes.contains(where: { $0.standardizedFileURL.path == path }) { return false }
+        if networkMounts.contains(where: { $0.mountPoint.standardizedFileURL.path == path }) {
+            return false
+        }
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isVolumeKey])
+        return values?.isDirectory == true && values?.isPackage != true && values?.isVolume != true
+    }
+
+    private func sidebarFolderColor(for url: URL) -> WorkspaceFolderColor? {
+        guard isLocalColorableSidebarFolder(url) else { return nil }
+        return fileService.folderColor(of: url)
+    }
+
     /// 中身は開くたびに組む（`populateSidebarMenu`）。フォルダと共有とサーバーで
     /// できることが違い、効かない項目を灰色で並べるより出さないほうが読める。
     private func configureSidebarContextMenu() {
@@ -2369,6 +3250,11 @@ final class WorkspaceBrowserViewController: NSViewController {
         case .item(let item)?:
             if preferences.pins.contains(item.url) {
                 add("ピン留めを解除", #selector(unpinClickedSidebarRow))
+            }
+            if isLocalColorableSidebarFolder(item.url) {
+                let colorMenuItem = NSMenuItem(title: "フォルダの色", action: nil, keyEquivalent: "")
+                colorMenuItem.submenu = makeFolderColorMenu(for: [item.url])
+                menu.addItem(colorMenuItem)
             }
             add("Finderで表示", #selector(revealClickedSidebarRow))
             // Finderなどで繋いだ共有を、その場でネットワークへ登録できる。
@@ -3591,6 +4477,18 @@ final class WorkspaceBrowserViewController: NSViewController {
         }
         workspaceUndoManager?.setActionName(actionName)
         refreshRowsPreservingSelection()
+        // グループの色や所属が変わると、そのフォルダを開いている別ウインドウの
+        // 継承色やアイコンにも影響するため通知する。
+        let affectedNames = Set((previous?.groups.flatMap(\.members) ?? [])
+            + (groups?.groups.flatMap(\.members) ?? []))
+        let affectedURLs = affectedNames.map {
+            directory.appendingPathComponent($0, isDirectory: true).standardizedFileURL
+        }
+        NotificationCenter.default.post(
+            name: .workspaceFolderColorDidChange,
+            object: self,
+            userInfo: ["urls": affectedURLs]
+        )
         return true
     }
 
@@ -3599,8 +4497,107 @@ final class WorkspaceBrowserViewController: NSViewController {
         let selected = selectedItems.map(\.url)
         rebuildFileRows()
         fileTable.reloadData()
+        galleryView.reloadData()
+        if effectiveViewMode == .map {
+            mapView.currentDirectory = navigator.currentDirectory
+            mapView.show(items: displayedItems, groups: itemGroups, presentNames: presentNames)
+        }
         restoreFlatSelection(selected)
         updateStatus()
+    }
+
+    /// ファイル一覧のホバー行が変わったときに、行末クイック操作ボタンを出し入れする。
+    private func handleFileTableHoverChange(from oldRow: Int, to newRow: Int) {
+        let nameCol = fileTable.column(withIdentifier: Column.name)
+        guard nameCol >= 0 else { return }
+        if oldRow >= 0, oldRow < fileTable.numberOfRows,
+           let oldCell = fileTable.view(atColumn: nameCol, row: oldRow, makeIfNecessary: false) as? WorkspaceNameCellView {
+            oldCell.setHoverActionsVisible(false, animated: false)
+        }
+        if newRow >= 0, newRow < fileTable.numberOfRows, !isHeaderRow(newRow),
+           let newCell = fileTable.view(atColumn: nameCol, row: newRow, makeIfNecessary: false) as? WorkspaceNameCellView {
+            newCell.setHoverActionsVisible(true, animated: true)
+        }
+    }
+
+    private struct QuickGroupToggleTarget {
+        let memberName: String
+        let groupName: String
+        let isCurrentlyMember: Bool
+    }
+
+    /// 行末のクイック操作ボタンから、その1項目をグループへ追加／解除するメニューを開く。
+    private func showQuickGroupMenu(for item: WorkspaceItem, row: Int, anchoredTo anchor: NSView) {
+        guard itemGroupsError == nil, item.relativePath == nil else { return }
+        let menu = NSMenu(title: "グループ")
+        let existing = itemGroups?.groups ?? []
+        let palette = WorkspaceGroupPalette.colors(for: itemGroups)
+        let joined = Set(itemGroups?.groupNames(for: item.name) ?? [])
+
+        for group in existing {
+            let isMember = joined.contains(group.name)
+            let menuItem = NSMenuItem(
+                title: group.name,
+                action: #selector(toggleQuickItemGroup(_:)),
+                keyEquivalent: ""
+            )
+            menuItem.target = self
+            menuItem.state = isMember ? .on : .off
+            menuItem.representedObject = QuickGroupToggleTarget(
+                memberName: item.name,
+                groupName: group.name,
+                isCurrentlyMember: isMember
+            )
+            if let explicitColor = group.folderColor {
+                menuItem.image = WorkspaceFolderColorPalette.menuSwatch(for: explicitColor)
+            } else if let autoColor = palette[group.name] {
+                let swatch = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+                    autoColor.setFill()
+                    NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+                    return true
+                }
+                menuItem.image = swatch
+            }
+            menu.addItem(menuItem)
+        }
+        if !existing.isEmpty {
+            menu.addItem(.separator())
+        }
+        let create = NSMenuItem(
+            title: "新しいグループを作る…",
+            action: #selector(createQuickGroupForItem(_:)),
+            keyEquivalent: ""
+        )
+        create.target = self
+        create.tag = row
+        menu.addItem(create)
+
+        menu.popUp(
+            positioning: nil,
+            at: NSPoint(x: 0, y: anchor.bounds.height + 2),
+            in: anchor
+        )
+    }
+
+    @objc private func toggleQuickItemGroup(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? QuickGroupToggleTarget else { return }
+        if target.isCurrentlyMember {
+            mutateGroups(actionName: "「\(target.groupName)」から外す") { groups in
+                groups.remove(target.memberName, from: target.groupName)
+            }
+        } else {
+            mutateGroups(actionName: "「\(target.groupName)」に入れる") { groups in
+                groups.add(target.memberName, to: target.groupName)
+            }
+        }
+    }
+
+    @objc private func createQuickGroupForItem(_ sender: NSMenuItem) {
+        let row = sender.tag
+        if row >= 0, row < fileTable.numberOfRows, !fileTable.selectedRowIndexes.contains(row) {
+            fileTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        createGroupWithSelection()
     }
 
     /// グループのメニューを、いまのフォルダの定義と選択に合わせて組み直す。
@@ -3731,8 +4728,8 @@ final class WorkspaceBrowserViewController: NSViewController {
         }
     }
 
-    @objc private func pruneContextGroupMissing() {
-        guard let name = contextGroupName else { return }
+    @objc private func pruneContextGroupMissing(_ sender: NSMenuItem) {
+        guard let name = (sender.representedObject as? String) ?? contextGroupName else { return }
         pruneMissingMembers(in: name)
     }
 
@@ -3858,10 +4855,174 @@ final class WorkspaceBrowserViewController: NSViewController {
         }
     }
 
-    /// グループを作れるのは、いまのフォルダの直下を選んでいるときだけ。
-    /// 押せない理由が見えないので、押せないことを見せる。
+    /// ツールバーの「グループ」ボタン。未選択でも常時押せて、作成・色変更・表示切替・マップへ辿れる。
+    private func configureGroupToolbarButton() {
+        newGroupButton.title = "グループ"
+        newGroupButton.isBordered = false
+        newGroupButton.font = .systemFont(ofSize: 11.5, weight: .medium)
+        newGroupButton.image = NSImage(
+            systemSymbolName: "rectangle.stack",
+            accessibilityDescription: "グループ"
+        )
+        newGroupButton.imagePosition = .imageLeading
+        newGroupButton.imageHugsTitle = true
+        newGroupButton.contentTintColor = IntegratedPanelTheme.text
+        newGroupButton.target = self
+        newGroupButton.action = #selector(showGroupToolbarMenu)
+        newGroupButton.toolTip = "フォルダを動かさずにグループで整理（作成・色分け・マップ表示）"
+        newGroupButton.hoverHintProvider = { [weak self] in
+            let count = self?.itemGroups?.groups.count ?? 0
+            let detail = count > 0
+                ? "実体を動かさずに色付きグループで整理・一覧切替（現在 \(count) グループ）"
+                : "実体を動かさずにフォルダやファイルを色付きグループでまとめる"
+            return WorkspaceHoverHint("グループ", detail: detail, demo: .group)
+        }
+        newGroupButton.setAccessibilityLabel("グループ")
+        newGroupButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        newGroupButton.setContentHuggingPriority(.required, for: .horizontal)
+        newGroupButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    @objc private func showGroupToolbarMenu() {
+        let menu = NSMenu(title: "グループ")
+
+        if canEditGroupsForSelection {
+            let createFromSelection = NSMenuItem(
+                title: "選んだ項目で新しいグループを作る…",
+                action: #selector(createGroupWithSelection),
+                keyEquivalent: ""
+            )
+            createFromSelection.target = self
+            menu.addItem(createFromSelection)
+        }
+        let createEmpty = NSMenuItem(
+            title: "新しい空のグループを作る…",
+            action: #selector(createEmptyGroup),
+            keyEquivalent: ""
+        )
+        createEmpty.target = self
+        createEmpty.isEnabled = itemGroupsError == nil
+        menu.addItem(createEmpty)
+
+        menu.addItem(.separator())
+
+        let listGroupItem = NSMenuItem(
+            title: "一覧をグループでまとめる",
+            action: #selector(toggleListGroupingFromMenu),
+            keyEquivalent: ""
+        )
+        listGroupItem.target = self
+        listGroupItem.state = preferences.listGrouping ? .on : .off
+        menu.addItem(listGroupItem)
+
+        let mapItem = NSMenuItem(
+            title: effectiveViewMode == .map ? "リスト表示に戻る" : "マップ表示で整理",
+            action: #selector(toggleMapModeFromGroupMenu),
+            keyEquivalent: ""
+        )
+        mapItem.target = self
+        menu.addItem(mapItem)
+
+        let ungroupedItem = NSMenuItem(
+            title: "未分類だけ表示",
+            action: #selector(toggleUngroupedOnlyFromMenu),
+            keyEquivalent: ""
+        )
+        ungroupedItem.target = self
+        ungroupedItem.state = preferences.listUngroupedOnly ? .on : .off
+        menu.addItem(ungroupedItem)
+
+        let groupedItem = NSMenuItem(
+            title: "グループのものだけ表示",
+            action: #selector(toggleGroupedOnlyFromMenu),
+            keyEquivalent: ""
+        )
+        groupedItem.target = self
+        groupedItem.state = preferences.listGroupedOnly ? .on : .off
+        menu.addItem(groupedItem)
+
+        if let groups = itemGroups, !groups.groups.isEmpty {
+            menu.addItem(.separator())
+            let palette = WorkspaceGroupPalette.colors(for: groups)
+            for group in groups.groups {
+                let count = group.members.filter { presentNames.contains($0) }.count
+                let entry = NSMenuItem(
+                    title: "\(group.name)（\(count)）",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                if let explicit = groups.effectiveColor(of: group.name) {
+                    entry.image = WorkspaceFolderColorPalette.menuSwatch(for: explicit)
+                } else if let nsColor = palette[group.name] {
+                    entry.image = Self.colorDotImage(nsColor, diameter: 10)
+                }
+                entry.submenu = groupMenu(named: group.name)
+                menu.addItem(entry)
+            }
+        }
+
+        menu.popUp(
+            positioning: nil,
+            at: NSPoint(x: 0, y: newGroupButton.bounds.height + 4),
+            in: newGroupButton
+        )
+    }
+
+    private static func colorDotImage(_ color: NSColor, diameter: CGFloat) -> NSImage {
+        let image = NSImage(size: NSSize(width: diameter, height: diameter), flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    @objc private func createEmptyGroup() {
+        guard itemGroupsError == nil else { return }
+        guard let name = askForGroupName(
+            title: "新しいグループ",
+            message: "このフォルダに作るグループの名前を入れてください。あとからフォルダをドラッグして入れられます。"
+        ) else { return }
+        mutateGroups(actionName: "「\(name)」を作る") { groups in
+            groups.createGroup(named: name)
+        }
+    }
+
+    @objc private func toggleListGroupingFromMenu() {
+        preferences.listGrouping.toggle()
+        groupingToggle.state = preferences.listGrouping ? .on : .off
+        refreshRowsPreservingSelection()
+    }
+
+    @objc private func toggleMapModeFromGroupMenu() {
+        toggleMapView()
+    }
+
+    @objc private func toggleUngroupedOnlyFromMenu() {
+        preferences.listUngroupedOnly.toggle()
+        if preferences.listUngroupedOnly { preferences.listGroupedOnly = false }
+        ungroupedOnlyToggle.state = preferences.listUngroupedOnly ? .on : .off
+        groupedOnlyToggle.state = preferences.listGroupedOnly ? .on : .off
+        applyFilterAndSort()
+    }
+
+    @objc private func toggleGroupedOnlyFromMenu() {
+        preferences.listGroupedOnly.toggle()
+        if preferences.listGroupedOnly { preferences.listUngroupedOnly = false }
+        groupedOnlyToggle.state = preferences.listGroupedOnly ? .on : .off
+        ungroupedOnlyToggle.state = preferences.listUngroupedOnly ? .on : .off
+        applyFilterAndSort()
+    }
+
+    /// グループボタンは常に開ける（グループ数の変化に応じて色・ラベルを軽く整える）。
     private func updateNewGroupButton() {
-        newGroupButton.isEnabled = canEditGroupsForSelection
+        newGroupButton.isEnabled = true
+        let count = itemGroups?.groups.count ?? 0
+        newGroupButton.title = count > 0 ? "グループ(\(count))" : "グループ"
+        newGroupButton.contentTintColor = count > 0
+            ? IntegratedPanelTheme.accent
+            : IntegratedPanelTheme.text
     }
 
     private func updateStatus() {
@@ -4606,8 +5767,20 @@ extension WorkspaceBrowserViewController: NSTableViewDataSource, NSTableViewDele
         !self.tableView(tableView, isGroupRow: row)
     }
 
-    /// 行の左端にレールを引くための行ビュー。一覧だけ差し替える。
+    /// 行の左端にレールを引くための行ビュー。サイドバーにもホバー反応用の行ビューを返す。
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        if tableView === sidebarTable {
+            let view = tableView.makeView(
+                withIdentifier: WorkspaceSidebarRowView.id,
+                owner: self
+            ) as? WorkspaceSidebarRowView ?? {
+                let created = WorkspaceSidebarRowView()
+                created.identifier = WorkspaceSidebarRowView.id
+                return created
+            }()
+            view.isHovered = (row == sidebarTable.hoveredRow) && !self.tableView(sidebarTable, isGroupRow: row)
+            return view
+        }
         guard tableView === fileTable else { return nil }
         let view = tableView.makeView(
             withIdentifier: WorkspaceGroupedRowView.id,
@@ -4619,6 +5792,7 @@ extension WorkspaceBrowserViewController: NSTableViewDataSource, NSTableViewDele
         }()
         let rails = rails(atRow: row)
         view.show(ancestors: rails.ancestors, own: rails.own)
+        view.isHovered = (row == fileTable.hoveredRow) && !isHeaderRow(row)
         return view
     }
 
@@ -4668,7 +5842,11 @@ extension WorkspaceBrowserViewController: NSTableViewDataSource, NSTableViewDele
                     withIdentifier: NSUserInterfaceItemIdentifier("WorkspaceSidebarCell"),
                     owner: self
                 ) as? WorkspaceSidebarCellView ?? WorkspaceSidebarCellView()
-                cell.configure(title: item.title, symbol: item.symbol)
+                cell.configure(
+                    title: item.title,
+                    symbol: item.symbol,
+                    folderColor: sidebarFolderColor(for: item.url)
+                )
                 cell.toolTip = item.url.path(percentEncoded: false)
                 return cell
             case .place(let place, let state):
@@ -4720,15 +5898,40 @@ extension WorkspaceBrowserViewController: NSTableViewDataSource, NSTableViewDele
             cell.representedURL = item.url
             let others = otherGroups(atRow: row)
             let colors = WorkspaceGroupPalette.colors(for: itemGroups)
+            let groupFolderColor = itemGroups?.effectiveFolderColor(for: item.name)
+            let canGroupItem = itemGroupsError == nil && item.relativePath == nil
             cell.configure(
                 name: item.relativePath ?? item.name,
-                image: WorkspaceIconProvider.shared.quickIcon(for: item),
+                image: WorkspaceIconProvider.shared.quickIcon(
+                    for: item,
+                    fallbackFolderColor: groupFolderColor
+                ),
                 cloud: item.cloudStatus,
+                fileTagColor: item.isColorableFolder ? nil : item.folderColor,
+                folderColorForAction: item.folderColor,
+                allowsFolderColorAction: item.isColorableFolder,
+                allowsGroupAction: canGroupItem,
                 otherGroups: others,
                 otherColors: others.compactMap { colors[$0] },
                 indent: nameIndent(atRow: row)
             )
-            WorkspaceIconProvider.shared.resolveIcon(for: item) { [weak cell] image in
+            cell.onQuickColorAction = { [weak self] anchor in
+                guard let self else { return }
+                let menu = self.makeFolderColorMenu(for: [item.url])
+                menu.popUp(
+                    positioning: nil,
+                    at: NSPoint(x: 0, y: anchor.bounds.height + 2),
+                    in: anchor
+                )
+            }
+            cell.onQuickGroupAction = { [weak self] anchor in
+                self?.showQuickGroupMenu(for: item, row: row, anchoredTo: anchor)
+            }
+            cell.setHoverActionsVisible(row == fileTable.hoveredRow, animated: false)
+            WorkspaceIconProvider.shared.resolveIcon(
+                for: item,
+                fallbackFolderColor: groupFolderColor
+            ) { [weak cell] image in
                 guard let cell, cell.representedURL == item.url else { return }
                 cell.updateIcon(image)
             }
@@ -4736,11 +5939,11 @@ extension WorkspaceBrowserViewController: NSTableViewDataSource, NSTableViewDele
         }
 
         let identifier = NSUserInterfaceItemIdentifier("WorkspaceTextCell-\(tableColumn.identifier.rawValue)")
-        let cell: NSTableCellView
-        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
+        let cell: ThemedTextTableCellView
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? ThemedTextTableCellView {
             cell = reused
         } else {
-            cell = NSTableCellView()
+            cell = ThemedTextTableCellView()
             cell.identifier = identifier
             let label = NSTextField(labelWithString: "")
             label.font = .systemFont(ofSize: 11.5)
@@ -4749,12 +5952,15 @@ extension WorkspaceBrowserViewController: NSTableViewDataSource, NSTableViewDele
             label.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(label)
             cell.textField = label
+            cell.normalTextColor = IntegratedPanelTheme.secondaryText
+            cell.emphasizedTextColor = IntegratedPanelTheme.emphasizedSecondaryText
             NSLayoutConstraint.activate([
                 label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 5),
                 label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -5),
                 label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
             ])
         }
+        cell.applyStyle()
         switch tableColumn.identifier {
         case Column.modified:
             cell.textField?.stringValue = item.modifiedAt.map(Self.dateFormatter.string) ?? "—"
@@ -4970,7 +6176,11 @@ extension WorkspaceBrowserViewController: NSCollectionViewDataSource, NSCollecti
         )
         guard let galleryItem = item as? WorkspaceGalleryItem,
               displayedItems.indices.contains(indexPath.item) else { return item }
-        galleryItem.configure(with: displayedItems[indexPath.item])
+        let entry = displayedItems[indexPath.item]
+        galleryItem.configure(
+            with: entry,
+            fallbackFolderColor: itemGroups?.effectiveFolderColor(for: entry.name)
+        )
         return galleryItem
     }
 
@@ -5123,6 +6333,7 @@ extension WorkspaceBrowserViewController: NSMenuDelegate {
         menu.item(withTitle: "ペースト")?.isEnabled = pasteboardHasFiles
         rebuildOpenWithSubmenu(for: selection.map(\.url))
         rebuildShareSubmenu(for: selection.map(\.url))
+        rebuildFolderColorSubmenu(for: selection)
         rebuildGroupSubmenus(for: selection)
 
         // Pinning targets folders; with nothing selected it means the folder on

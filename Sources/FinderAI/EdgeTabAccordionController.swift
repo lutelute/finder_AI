@@ -66,7 +66,8 @@ final class EdgeTabAccordionController: NSObject {
     }
 
     private func configure() {
-        container.appearance = NSAppearance(named: .darkAqua)
+        panel.appearance = preferences.browserAppearance.nsAppearance
+        container.appearance = panel.appearance
         container.onHoverChanged = { [weak self] isInside in
             self?.onHoverChanged?(isInside)
         }
@@ -109,6 +110,13 @@ final class EdgeTabAccordionController: NSObject {
             scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8)
         ])
         panel.contentView = container
+    }
+
+    func applyAppearance(_ appearance: NSAppearance?) {
+        panel.appearance = appearance
+        container.appearance = appearance
+        container.needsDisplay = true
+        tableView.reloadData()
     }
 
     // MARK: - 出し入れ
@@ -428,7 +436,10 @@ extension EdgeTabAccordionController: NSTableViewDataSource, NSTableViewDelegate
             ) ?? NSImage())
             chevron.contentTintColor = IntegratedPanelTheme.secondaryText
             chevron.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-            let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: url.path))
+            let icon = NSImageView(
+                image: WorkspaceIconProvider.shared.coloredFolderIcon(for: url)
+                    ?? NSWorkspace.shared.icon(forFile: url.path)
+            )
             icon.imageScaling = .scaleProportionallyUpOrDown
             let label = NSTextField(labelWithString: url.lastPathComponent)
             // 見出しは中身より強く。縦に積んだとき、どこで区切れているかが要る。

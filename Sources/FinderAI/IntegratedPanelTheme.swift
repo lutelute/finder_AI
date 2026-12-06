@@ -4,6 +4,8 @@ import FinderAICore
 extension Notification.Name {
     /// 明るさを選び直した。開いている全部のウインドウへ配る。
     static let workspaceAppearanceDidChange = Notification.Name("workspaceAppearanceDidChange")
+    /// ターミナルの文字サイズが変わった。開いている全部のセッションへ即座に反映する。
+    static let terminalFontSizeDidChange = Notification.Name("terminalFontSizeDidChange")
 }
 
 /// 画面のどこであれ同じ意味の色を引くための一覧。
@@ -17,15 +19,26 @@ extension Notification.Name {
 /// ので、外観が変わったら塗り直しがいる（`ThemedBackgroundView`がそれをやる）。
 @MainActor
 enum IntegratedPanelTheme {
-    static let background = dynamic(dark: 24, light: 246)
-    static let header = dynamic(dark: 31, light: 237)
+    static let background = dynamic(dark: 28, light: 255)
+    static let header = dynamic(dark: 36, light: 247)
     static let terminalBackground = dynamic(dark: 18, light: 252)
-    static let activeTab = dynamic(dark: 44, light: 255)
-    /// サイドバー。本文より一段沈める。
-    static let sidebar = dynamic(dark: 37, light: 232)
-    static let border = dynamic(dark: 62, light: 208)
+    static let activeTab = dynamic(dark: 48, light: 255)
+    /// サイドバー。ネイティブ macOS のすりガラス素材と馴染む落ち着いた基準色。
+    static let sidebar = dynamic(dark: 34, light: 242)
+    static let border = dynamic(dark: 56, light: 224)
+    /// 表の罫線。外観切替に追従するよう動的色で持つ（`withAlphaComponent` の固定化を避ける）。
+    static let gridLine = NSColor(name: nil) { appearance in
+        appearance.isDark
+            ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08)
+            : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.07)
+    }
     static let text = dynamic(dark: 215, light: 30)
-    static let secondaryText = dynamic(dark: 153, light: 110)
+    /// 副文。明暗どちらでも素のコントラストを 5.8 以上に保ち、窓の色を敷いても潰れない濃さ。
+    static let secondaryText = dynamic(dark: 172, light: 88)
+    /// 選択行（強調ハイライト上）の本文色。カスタム色は AppKit が自動反転しないため明示する。
+    static let emphasizedText = NSColor.white
+    /// 選択行（強調ハイライト上）の副文色。
+    static let emphasizedSecondaryText = NSColor.white.withAlphaComponent(0.84)
     /// 選択や強調。明るさによらず同じ青のままにする——ここまで変えると、
     /// 明るさを切り替えただけで別のアプリに見える。
     static let accent = NSColor(
@@ -89,6 +102,23 @@ extension WorkspaceAppearance {
         case .system: nil
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+
+    /// 親ウインドウに別の外観が掛かっている子区画（ターミナル等）で使う外観。
+    ///
+    /// 親が `.dark` や `.light` に固定されていると、子へ `nil` を渡しただけでは
+    /// macOS 本体ではなく親ウインドウの外観を継いでしまう。親がシステム追従でないときだけ
+    /// `NSApp` の実外観を明示して、独立した「システム」追従を保つ。
+    @MainActor
+    func resolvedForChildPane(parentWindowAppearance: WorkspaceAppearance) -> NSAppearance? {
+        switch self {
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        case .system:
+            if parentWindowAppearance == .system { return nil }
+            let app: NSApplication? = NSApp
+            return app?.effectiveAppearance
         }
     }
 }
@@ -215,5 +245,30 @@ final class ThemedRootView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChanged?()
+    }
+}
+
+/// 選択ハイライト（`.emphasized`）の上で文字色を自動切り替えするテーブルセル。
+///
+/// `IntegratedPanelTheme.text` / `secondaryText` のようなカスタム動的色は、
+/// 標準の `NSColor.labelColor` と違って選択行の上でも暗い灰のまま残り、
+/// 青いハイライトに沈んで読めなくなる。`backgroundStyle` の変化で明示的に切り替える。
+@MainActor
+final class ThemedTextTableCellView: NSTableCellView {
+    var normalTextColor: NSColor = IntegratedPanelTheme.secondaryText {
+        didSet { applyStyle() }
+    }
+    var emphasizedTextColor: NSColor = IntegratedPanelTheme.emphasizedSecondaryText {
+        didSet { applyStyle() }
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { applyStyle() }
+    }
+
+    func applyStyle() {
+        textField?.textColor = backgroundStyle == .emphasized
+            ? emphasizedTextColor
+            : normalTextColor
     }
 }

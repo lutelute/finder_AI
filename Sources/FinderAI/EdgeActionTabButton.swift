@@ -34,7 +34,6 @@ final class EdgeActionTabButton: NSView {
         self.edge = edge
         super.init(frame: .zero)
         wantsLayer = true
-        appearance = NSAppearance(named: .darkAqua)
 
         iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
         iconView.contentTintColor = IntegratedPanelTheme.text

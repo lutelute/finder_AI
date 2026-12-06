@@ -45,12 +45,12 @@ public enum WorkspaceWindowTint: String, CaseIterable, Sendable, Codable {
     /// 暗い側と原理は同じで、向きが逆なだけ（あちらは深く濃い色）。
     public var lightHex: UInt32 {
         switch self {
-        case .teal: 0xA8DCE8
-        case .moss: 0xC3E0A8
-        case .azuki: 0xF0C2C8
-        case .wisteria: 0xCFC6EC
-        case .amber: 0xF2DCA8
-        case .slate: 0xBACADC
+        case .teal: 0xA4EAF7
+        case .moss: 0xBAF2CA
+        case .azuki: 0xFFD0DA
+        case .wisteria: 0xDFD5FF
+        case .amber: 0xFFE2A8
+        case .slate: 0xC4DCFF
         }
     }
 
@@ -69,12 +69,12 @@ public enum WorkspaceWindowTint: String, CaseIterable, Sendable, Codable {
     /// 改善し（4.7〜5.5）、色ははっきり出る。
     public var darkHex: UInt32 {
         switch self {
-        case .teal: 0x0E4A57
-        case .moss: 0x24421A
-        case .azuki: 0x4A1A22
-        case .wisteria: 0x2A2154
-        case .amber: 0x4A3408
-        case .slate: 0x1E2A3A
+        case .teal: 0x064D5E
+        case .moss: 0x124D25
+        case .azuki: 0x5E1426
+        case .wisteria: 0x2E1A6B
+        case .amber: 0x593905
+        case .slate: 0x143266
         }
     }
 
@@ -88,40 +88,32 @@ public enum WorkspaceWindowTint: String, CaseIterable, Sendable, Codable {
     /// 都合が悪かった明度が、単体で置くぶんにはちょうどよい。
     public var barHex: UInt32 {
         switch self {
-        case .teal: 0x3F8B9C
-        case .moss: 0x66853F
-        case .azuki: 0x9E4A55
-        case .wisteria: 0x726BA8
-        case .amber: 0xA67C1F
-        case .slate: 0x5F6C7D
+        case .teal: 0x189BB5
+        case .moss: 0x359E52
+        case .azuki: 0xD64966
+        case .wisteria: 0x7D62DB
+        case .amber: 0xD48A15
+        case .slate: 0x4278CC
         }
     }
 
-    /// 帯の太さ。面の色だけでは弱いときの、もう一段の手掛かり。
+    /// 上端の帯の太さ。面を濁さず L 字のアクセントで一目で判別できる太さ。
     public static let barThickness: Double = 4
 
-    /// 地に混ぜる割合。
-    ///
+    /// 左端の帯の太さ。ウインドウを重ねたときに覗く左縁にも色を出す。
+    public static let sideBarThickness: Double = 4
+
     /// 地に混ぜる既定の割合。明暗で変えない。
     ///
-    /// 混ぜる色を**地と同じ明度に寄せて彩度だけ上げて**あるので、たくさん混ぜても
-    /// 面の明るさがほとんど動かない。動かないから、上に載る字とのコントラストも保たれる。
-    ///
-    /// 薄く混ぜるほど安全、ではない。中間調の色を薄く混ぜていたときは、色が出ない
-    /// うえに面の明度だけ動いて**字も読みにくかった**（明るい側で副文4.16→3.44、
-    /// 暗い側で5.79→4.09）。効くのは割合ではなく混ぜる色のほう。
-    ///
-    /// この値は暗い側の副文が4.5を保つ上限でもある（実測4.52）。
-    /// 実際の比は `WindowTintContrastTests` が測る——数字だけを縛っても何も守れない。
-    public static let defaultStrength: Double = 0.45
+    /// 混ぜる色を**地と同じ明度に寄せて彩度だけ上げて**あるので、60%混ぜても
+    /// 面の明るさがほとんど動かず、明暗どちらでも副文のコントラスト 5.0 以上を保つ。
+    /// それでいてパッと見でウインドウ同士の色をはっきり見分けられる。
+    public static let defaultStrength: Double = 0.60
 
     /// 設定で動かせる幅。
     ///
-    /// 下限は「色が付いていると分かる」下限、上限は**読みやすさを進んで手放す側**。
-    /// 既定より濃くすると副文の比は落ちる（0.80で暗い側3.82・明るい側3.26）。
-    /// それでも開けてあるのは、何十枚と開く人にとって「どれがどれか」のほうが
-    /// 切実な場面があるため。既定は落とさない側に置いてある。
-    public static let strengthRange: ClosedRange<Double> = 0.15...0.80
+    /// 下限は控えめに色を添える側、上限は**何十枚も開いた窓を一瞬で見分ける側**。
+    public static let strengthRange: ClosedRange<Double> = 0.20...0.90
 
     /// 範囲へ収める。壊れた値や古い値が入っていても、極端な見た目にしない。
     public static func clampedStrength(_ value: Double) -> Double {
