@@ -108,10 +108,15 @@ if [ "$RELEASE_BUILD" = "1" ]; then
     TIMESTAMP_MODE="secure"
 else
     SIGN_IDENTITY="${FINDERAI_SIGN_IDENTITY:-FinderAI Local Signing}"
+    # An identity that is installed but that codesign may not use (its "Always
+    # Allow" dialog was denied) must not be signed with: every nested bundle
+    # would raise that dialog again. Fall back to ad-hoc for this build.
+    LOCAL_IDENTITY_USABLE=1
     if [ "$SIGN_IDENTITY" = "FinderAI Local Signing" ]; then
-        "$ROOT/scripts/ensure-signing-identity.sh" || true
+        "$ROOT/scripts/ensure-signing-identity.sh" || LOCAL_IDENTITY_USABLE=0
     fi
-    if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$SIGN_IDENTITY"; then
+    if [ "$LOCAL_IDENTITY_USABLE" = 1 ] &&
+        security find-identity -v -p codesigning 2>/dev/null | grep -qF "$SIGN_IDENTITY"; then
         echo "Signing with stable identity: $SIGN_IDENTITY"
         SIGN_ARG="$SIGN_IDENTITY"
     else
