@@ -15,7 +15,8 @@ import Testing
     let process = LocalProcess(delegate: capture, dispatchQueue: capture.callbackQueue)
     let result = await withCheckedContinuation { continuation in
         capture.begin(continuation)
-        process.startProcess(
+        capture.start(
+            process,
             executable: "/bin/pwd",
             args: [],
             environment: nil,
@@ -41,7 +42,8 @@ import Testing
     let process = LocalProcess(delegate: capture, dispatchQueue: capture.callbackQueue)
     let result = await withCheckedContinuation { continuation in
         capture.begin(continuation)
-        process.startProcess(
+        capture.start(
+            process,
             executable: "/bin/zsh",
             args: ["-f"],
             environment: ["TERM=xterm-256color"],
@@ -95,6 +97,28 @@ private final class PTYCapture: @unchecked Sendable, LocalProcessDelegate {
     func begin(_ continuation: CheckedContinuation<Result, Never>) {
         lock.withLock {
             self.continuation = continuation
+        }
+    }
+
+    /// 必ず`callbackQueue`の上で起動する。SwiftTerm 1.14.0は、子の終了の見張りを
+    /// 動かしてから受け手を付けるので、別のスレッドから起動すると終了の知らせが
+    /// 消えることがある（負荷をかけて16,405回中101回。出力は届き、子も終わっている）。
+    /// 消えると試験が永久に終わらず、CIが30分で打ち切られていた。キューの上で起動
+    /// すれば同じ負荷で0回。アプリ本体はメインキューの上で起動するので影響しない。
+    func start(
+        _ process: LocalProcess,
+        executable: String,
+        args: [String],
+        environment: [String]?,
+        currentDirectory: String
+    ) {
+        callbackQueue.sync {
+            process.startProcess(
+                executable: executable,
+                args: args,
+                environment: environment,
+                currentDirectory: currentDirectory
+            )
         }
     }
 
