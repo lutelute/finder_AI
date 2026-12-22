@@ -265,6 +265,29 @@ yokome は、Claude Code の会話の横にセッションの要約（目的・�
 - **差分の説明（ペインの `d`）は、窓からは走らせません。** 会話に割り込むためです。変えたファイルの下に、会話で打つスキルの名前（既定は `/yokome:explain-me`）を添えます。
 - yokome は FinderAI の中で動いているとき（`TERM_PROGRAM=FinderAI` か、FinderAI の tmux の中）は、端末のペインを自動では開きません（yokome の設定 `display` で変えられます）。
 
+### AIに窓を見せ、セッションへ指示を送らせる（MCP）
+
+ClaudeやCodexが「いまFinderAIで開いている窓」を知り、その窓に紐づくtmuxのセッションへ指示を送れます。同梱のMCPサーバー`finderai-mcp`をAIに一度登録すると使えます（設定（`⌘,`）の「AIとの連携」からコマンドをコピーできます）。
+
+```bash
+claude mcp add --scope user finderai -- '/Applications/FinderAI.app/Contents/MacOS/finderai-mcp'
+codex mcp add finderai -- '/Applications/FinderAI.app/Contents/MacOS/finderai-mcp'
+```
+
+登録したあとに始めたAIへ、「手前の窓で選んでいるファイルを読んで」「隣の窓のCodexにテストを頼んで」のように言えます。
+
+| 道具 | すること | 要る設定 |
+| --- | --- | --- |
+| `windows` | 窓の一覧。フォルダ、手前の窓、選択中の項目、紐づくセッションとその様子、AI自身がどの窓に居るか | 開いている窓をAIに知らせる（既定オン） |
+| `read_session` | セッション1本の、いま端末に出ている画面を読む | AIにセッションの画面を読ませ、指示を送らせる（**既定オフ**） |
+| `send_to_session` | セッション1本に文を送り、Enterまで押す | 同上 |
+
+- **送れるのはtmuxで動いているセッションだけです。** 「セッションを永続化（tmux）」をオンにして始めたものが対象です。
+- **空の入力欄で待っているときだけ送ります。** 許可や質問の画面、書きかけの入力欄、何か実行中のシェル、サーバーへのsshには送らず、理由を返します。動作中のAIには送れて、順番待ちに入ります。
+- **AIへ送る文の頭には、人が打ったものではないことと送り主が付きます。** 受け取ったAIが、使う人の許しと取り違えないためです。
+- **シェルへ送れるのは1行だけで、届いた文はそのまま実行されます。**
+- 全画面で動くAI（Claudeなど）は、画面に出ている分しか読めません。
+
 ## ビルドとテスト
 
 必要環境はmacOS 15以降、Apple Silicon、Swift 6.2系のCommand Line ToolsまたはXcodeです。初回の依存取得だけネットワーク接続が必要です。

@@ -290,6 +290,24 @@ yokome（Claude Code の mod）がセッションごとに書く要約の写し 
 
 Codex（0.146.0で確認）とAGY（1.5.17で確認）には`--append-system-prompt`に相当する公開フラグが無いので、役割欄を出しません。効かない指示を書けるように見せるより、出さないほうが正しい失敗の仕方です。
 
+#### AIへの窓口（finderai-mcp）
+
+開いている窓をAIに知らせ、紐づくtmuxへ指示を送らせます。FinderAI本体は写しを書くだけで、指示を受ける口は持ちません。
+
+```
+FinderAI ──書く──▶ state.json ──読む──▶ finderai-mcp ◀──MCP（標準入出力）── Claude / Codex
+                                              └──display-message / capture-pane / paste-buffer──▶ tmux
+```
+
+- **写しは`LiveStatePublisher`が書きます。** 窓・フォルダ・選択・セッションの変化を200ミリ秒ぶんまとめ、中身が変わったときだけ書きます。組み立ては`LiveStateBuilder`、形と置き場はCoreの`FinderAILiveState`です。落ちたあとに残った写しは、書いたpidがいまもFinderAIかどうかで見分けます。
+- **ファイルを置くとFinderAIが何かを打ち込む口は作りません**（横目の窓と同じ判断）。`finderai-mcp`がtmuxを直接呼びます。tmuxのソケットは同じユーザーならもともと触れるので、できることの範囲は増えません。設定のオン・オフは`finderai-mcp`が守る約束で、防壁ではありません。
+- **窓とセッションの対応は2通りを合わせます。** その窓のドロワーに出ているものと、その窓のフォルダで動いているもの。複数あるときに`window`だけで指されたら、選ばずに断って一覧を返します。
+- **送ってよいかはCoreの`TerminalInstruction`が画面から決めます。** 選ばせる画面ではclaude・codex・agyのどれもカーソルを隠し、空の入力欄ではカーソルが印（❯ › >）の次の桁に居ます。薄い字の案内や次の一言の候補が出ていてもカーソルは動きません（claude 2.1.355・codex 0.179.0・agy 1.6.2で確認）。読み取れない画面には送りません。
+- **Enterは、貼った文が入力欄に出たのを見てから押します。** 貼るあいだに質問の画面へ変わると、文は「その他」の答えの欄に入ります。そこでEnterを押すと人の代わりに答えることになるので、入力欄に居ることも確かめます。長い文が`[Pasted text #1 +29 lines]`のように畳まれるのは「出た」と数えます。
+- **貼り付けは`paste-buffer -p`、文は標準入力から渡します。** 改行が打鍵のEnterにならず、文がプロセスの一覧にも出ません。制御文字は落とします（ESCを残すと、貼り付けの終わりの印を文の中に作れる）。シェルは改行のたびに実行するので1行だけです。
+- **AIが自分の居場所を知る手がかりは、親プロセスの並びです。** 祖先のpidをtmuxのペインの主と突き合わせます。CodexはMCPサーバーへ環境変数を渡さないので、`TMUX`には頼りません。
+- **`finderai-mcp`はAppKitに依存しません**（`FinderAIBridge` → `FinderAICore`だけ）。署名は本体と別に行い、Apple eventsの権限は付けません。
+
 ### 永続セッション台帳
 
 `SessionRegistryStore`はPTYとは別に`TerminalSessionRecord`を`~/Library/Application Support/FinderAI/session-registry.json`へ原子的に保存します。安定ID、canonical folder、種類、ephemeral/tmux backend、作成・最終活動・表示・終了状態だけを持ち、Terminal出力は含めません。再起動時の管理画面はライブPTY→実在するFinderAI名義tmux→台帳履歴の順に重複を除いて表示します。JSONのdecodeに失敗した場合は`session-registry.corrupt-<UUID>.json`へ隔離し、空の台帳で起動を続けます。テスト用managerは既定でin-memory storeを使い、実アプリのcoordinatorだけがfile storeを注入します。
