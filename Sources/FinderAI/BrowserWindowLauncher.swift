@@ -89,7 +89,7 @@ struct BrowserWindowLauncher: Sendable {
             var environment = ProcessInfo.processInfo.environment
             environment["PATH"] = ExecutableLocator.augmentedPath()
             process.environment = environment
-            let output = Pipe()
+            let output = Pipe.forChildOutput()
             process.standardOutput = output
             process.standardError = output
             process.standardInput = FileHandle.nullDevice
