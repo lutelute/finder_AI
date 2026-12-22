@@ -267,11 +267,12 @@ yokome は、Claude Code の会話の横にセッションの要約（目的・�
 
 ### AIに窓を見せ、セッションへ指示を送らせる（MCP）
 
-ClaudeやCodexが「いまFinderAIで開いている窓」を知り、その窓に紐づくtmuxのセッションへ指示を送れます。同梱のMCPサーバー`finderai-mcp`をAIに一度登録すると使えます（設定（`⌘,`）の「AIとの連携」からコマンドをコピーできます）。
+ClaudeやCodex、AGYが「いまFinderAIで開いている窓」を知り、その窓に紐づくtmuxのセッションへ指示を送れます。同梱のMCPサーバー`finderai-mcp`をAIに一度登録すると使えます（設定（`⌘,`）の「AIとの連携」からコマンドをコピーできます）。
 
 ```bash
 claude mcp add --scope user finderai -- '/Applications/FinderAI.app/Contents/MacOS/finderai-mcp'
 codex mcp add finderai -- '/Applications/FinderAI.app/Contents/MacOS/finderai-mcp'
+agy mcp add finderai '/Applications/FinderAI.app/Contents/MacOS/finderai-mcp'
 ```
 
 登録したあとに始めたAIへ、「手前の窓で選んでいるファイルを読んで」「隣の窓のCodexにテストを頼んで」のように言えます。

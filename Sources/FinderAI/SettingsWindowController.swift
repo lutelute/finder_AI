@@ -310,15 +310,21 @@ final class SettingsWindowController: NSWindowController {
         let aiTitle = NSTextField(labelWithString: "AIとの連携")
         aiTitle.font = .boldSystemFont(ofSize: 13)
         let registrationRow = NSStackView(views: [
+            NSTextField(labelWithString: "コマンドをコピー"),
             NSButton(
-                title: "Claude用のコマンドをコピー",
+                title: "Claude",
                 target: self,
                 action: #selector(copyClaudeRegistration)
             ),
             NSButton(
-                title: "Codex用のコマンドをコピー",
+                title: "Codex",
                 target: self,
                 action: #selector(copyCodexRegistration)
+            ),
+            NSButton(
+                title: "AGY",
+                target: self,
+                action: #selector(copyAGYRegistration)
             )
         ])
         registrationRow.orientation = .horizontal
@@ -628,12 +634,14 @@ final class SettingsWindowController: NSWindowController {
         switch kind {
         case .claude: return "claude mcp add --scope user finderai -- \(server)"
         case .codex: return "codex mcp add finderai -- \(server)"
-        case .shell, .agy, .ssh: return nil
+        case .agy: return "agy mcp add finderai \(server)"
+        case .shell, .ssh: return nil
         }
     }
 
     @objc private func copyClaudeRegistration() { copyRegistration(for: .claude) }
     @objc private func copyCodexRegistration() { copyRegistration(for: .codex) }
+    @objc private func copyAGYRegistration() { copyRegistration(for: .agy) }
 
     private func copyRegistration(for kind: TerminalSessionKind) {
         guard let command = Self.registrationCommand(for: kind) else { return }

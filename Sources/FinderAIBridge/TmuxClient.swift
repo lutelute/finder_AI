@@ -44,6 +44,10 @@ public struct ProcessTmuxRunner: TmuxRunning {
         process.standardError = output
         let stdin = input.map { _ in Pipe() }
         process.standardInput = stdin ?? FileHandle.nullDevice
+        // `waitUntilExit`は、終わっているプロセスでも毎回60ミリ秒ほど待つ（実測）。
+        // 窓の一覧はセッションの数だけ呼ぶので、終了の知らせで待つ。
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do {
             try process.run()
         } catch {
@@ -54,7 +58,7 @@ public struct ProcessTmuxRunner: TmuxRunning {
             try? stdin.fileHandleForWriting.close()
         }
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        exited.wait()
         return TmuxResult(
             status: process.terminationStatus,
             output: String(decoding: data, as: UTF8.self)
@@ -70,14 +74,17 @@ struct TmuxPane {
 
     private var target: String { "=\(session):" }
 
+    /// カーソルの場所と画面を1回の呼び出しで取る。分けて取ると、あいだに画面が
+    /// 動いたとき、別々の瞬間を突き合わせてしまう。
     func snapshot() -> TmuxPaneSnapshot? {
-        guard let status = runner.run(
-            ["display-message", "-p", "-t", target, TmuxPaneSnapshot.format], input: nil
-        ), status.status == 0,
-            let screen = runner.run(["capture-pane", "-p", "-t", target], input: nil),
-            screen.status == 0
-        else { return nil }
-        return TmuxPaneSnapshot.parse(status: status.output, screen: screen.output)
+        guard let result = runner.run(
+            ["display-message", "-p", "-t", target, TmuxPaneSnapshot.format,
+             ";", "capture-pane", "-p", "-t", target],
+            input: nil
+        ), result.status == 0 else { return nil }
+        let parts = result.output.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        return TmuxPaneSnapshot.parse(status: String(parts[0]), screen: String(parts[1]))
     }
 
     /// 見えている画面と、その上に残っている`history`行。

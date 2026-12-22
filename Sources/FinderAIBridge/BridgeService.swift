@@ -72,6 +72,12 @@ public struct BridgeService {
             if let role = session.role { notes.append("役割: \(role)") }
             if state.allowsSessionControl, let name = session.tmuxSession, let tmux {
                 let pane = TmuxPane(runner: tmux, session: name).snapshot()
+                // シェルとして開いたタブで、人がAIを起こしていることがある。送る文の
+                // 扱い（1行のコマンドか、指示か）が変わるので知らせる。
+                if session.kind == .shell, let pane,
+                   TerminalInstruction.receiver(kind: .shell, command: pane.command) == .ai {
+                    notes.append("中でAI（\(pane.command)）が動いている")
+                }
                 notes.append(pane.map {
                     TerminalInstruction.readiness(of: $0, kind: session.kind).label
                 } ?? "画面を読めない")
