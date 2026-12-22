@@ -22,6 +22,14 @@ final class WorkspaceWindowsPanelController: NSWindowController {
         let isFrontmost: Bool
         /// 窓ごとの目印の色。付けていなければ`nil`。
         let tint: WorkspaceWindowTint?
+        /// 明示的に付けたウインドウグループ名。未設定なら `nil`。
+        let groupName: String?
+        /// Dock へ最小化されているか。
+        let isMiniaturized: Bool
+        /// 複数タブを持つタブウインドウの一部か。
+        let isTabbed: Bool
+        /// いま開いている仮想デスクトップ（操作スペース）上に居るか。
+        let isOnActiveSpace: Bool
         /// 置き場所。行に添えるのではなく、ツールチップに回す。
         let windowFrame: CGRect
         let screenFrame: CGRect
@@ -38,6 +46,7 @@ final class WorkspaceWindowsPanelController: NSWindowController {
     /// 仮に出したものを元の並びへ戻す。
     /// 一覧を閉じた。浮かせた1枚を下ろしてもらう。
     var onEndPreview: (() -> Void)?
+    var groupActions = WorkspaceWindowGroupActions()
 
     private let scrollView = NSScrollView()
     private let list = NSStackView()
@@ -60,6 +69,8 @@ final class WorkspaceWindowsPanelController: NSWindowController {
         window.title = "ウインドウ"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 320, height: 220)
+        // 別の仮想デスクトップで ⌃⌘W を押しても、元のデスクトップへ引き戻されずその場で開く。
+        window.collectionBehavior = [.moveToActiveSpace]
         // 置いた場所を覚える。開くたびに真ん中へ戻ると、置き直しが要る。
         window.setFrameAutosaveName("FinderAIWindowsPanel")
         super.init(window: window)
@@ -98,6 +109,8 @@ final class WorkspaceWindowsPanelController: NSWindowController {
                 row.name.localizedCaseInsensitiveContains(term)
                     || row.path.localizedCaseInsensitiveContains(term)
                     || row.screenName.localizedCaseInsensitiveContains(term)
+                    || (row.groupName?.localizedCaseInsensitiveContains(term) == true)
+                    || (row.tint?.title.localizedCaseInsensitiveContains(term) == true)
                     || "#\(row.serial)".localizedCaseInsensitiveContains(term)
                     || WorkspaceScreenRegion.describe(window: row.windowFrame, on: row.screenFrame)
                         .localizedCaseInsensitiveContains(term)
@@ -111,33 +124,66 @@ final class WorkspaceWindowsPanelController: NSWindowController {
                 : "\(filtered.count) / \(rows.count)枚")
     }
 
+    private var displayedHeaderCount = 0
+
     private func rebuildList() {
         list.arrangedSubviews.forEach {
             list.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
-        for row in filtered {
-            let view = makeRow(row)
-            list.addArrangedSubview(view)
-            // 行は幅いっぱいに広げる。触れる的が文字の長さで変わると狙いづらい。
-            view.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+        let sections = WorkspaceWindowGrouping.sections(
+            from: filtered,
+            groupName: \.groupName,
+            tint: \.tint
+        )
+        let showHeaders = WorkspaceWindowGrouping.shouldShowHeaders(for: sections)
+        displayedHeaderCount = showHeaders ? sections.count : 0
+        let onDark = window?.effectiveAppearance.isDark == true
+
+        for section in sections {
+            if showHeaders {
+                let header = WorkspaceWindowGroupHeaderView(
+                    key: section.key,
+                    count: section.items.count,
+                    accentTint: section.accentTint,
+                    onDark: onDark,
+                    actions: groupActions
+                )
+                list.addArrangedSubview(header)
+                header.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+            }
+            for row in section.items {
+                let view = makeRow(row, onDark: onDark)
+                list.addArrangedSubview(view)
+                // 行は幅いっぱいに広げる。触れる的が文字の長さで変わると狙いづらい。
+                view.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+            }
         }
     }
 
-    private func makeRow(_ row: Row) -> WorkspaceWindowRowView {
+    private func makeRow(_ row: Row, onDark: Bool) -> WorkspaceWindowRowView {
         let parentName = (row.parent as NSString).lastPathComponent
         let view = WorkspaceWindowRowView(
-            icon: NSWorkspace.shared.icon(forFile: row.path),
+            rowID: row.id,
+            icon: WorkspaceIconProvider.shared.coloredFolderIcon(for: URL(fileURLWithPath: row.path))
+                ?? NSWorkspace.shared.icon(forFile: row.path),
             name: row.name,
             parent: parentName.isEmpty ? row.parent : parentName,
             serial: row.serial,
             runningSessions: row.runningSessions,
             isFrontmost: row.isFrontmost,
             tint: row.tint,
-            onDark: false
+            onDark: onDark,
+            isMiniaturized: row.isMiniaturized,
+            isTabbed: row.isTabbed,
+            isOnActiveSpace: row.isOnActiveSpace
         )
         let region = WorkspaceScreenRegion.describe(window: row.windowFrame, on: row.screenFrame)
-        view.toolTip = "\(row.path)\n\(row.screenName)・\(region)　\(row.sizeText)"
+        let groupNote = row.groupName.map { "グループ：\($0)\n" } ?? ""
+        view.toolTip = "\(groupNote)\(row.path)\n\(row.screenName)・\(region)　\(row.sizeText)\n（右クリックでグループ設定・タブ操作）"
+        view.contextMenuProvider = { [weak self] in
+            self?.groupActions.windowMenuProvider?(row.id)
+        }
         view.onHoverChanged = { [weak self] isInside in
             guard let self else { return }
             // 離れたほうは何もしない。一覧を閉じたときにまとめて戻す。
@@ -159,6 +205,7 @@ final class WorkspaceWindowsPanelController: NSWindowController {
     private func fitHeightToContent() {
         guard let window else { return }
         let content = CGFloat(max(filtered.count, 1)) * WorkspaceWindowRowView.height
+            + CGFloat(displayedHeaderCount) * WorkspaceWindowGroupHeaderView.height
         let ceiling = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 700
         let wanted = min(content + Self.chrome, ceiling)
         var frame = window.frame

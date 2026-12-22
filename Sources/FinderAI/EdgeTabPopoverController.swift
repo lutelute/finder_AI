@@ -86,8 +86,9 @@ final class EdgeTabPopoverController: NSObject {
     private func configure() {
         // 背景・角・枠は`draw`が引く。レイヤー側にも角丸を置くと、帯に接する辺を
         // 落とした形の上から全周の丸みが重なって輪郭が濁る。
+        panel.appearance = preferences.browserAppearance.nsAppearance
         container.wantsLayer = true
-        container.appearance = NSAppearance(named: .darkAqua)
+        container.appearance = panel.appearance
         container.onHoverChanged = { [weak self] isInside in
             self?.onHoverChanged?(isInside)
         }
@@ -225,6 +226,21 @@ final class EdgeTabPopoverController: NSObject {
         panel.contentView = container
     }
 
+    func applyAppearance(_ appearance: NSAppearance?) {
+        panel.appearance = appearance
+        container.appearance = appearance
+        updatePreviewAppearance()
+        container.needsDisplay = true
+        tableView.reloadData()
+        iconGrid.reloadData()
+    }
+
+    private func updatePreviewAppearance() {
+        container.effectiveAppearance.performAsCurrentDrawingAppearance {
+            previewBox.layer?.backgroundColor = IntegratedPanelTheme.header.cgColor
+        }
+    }
+
     func present(
         directory: URL,
         anchor: CGRect,
@@ -288,7 +304,7 @@ final class EdgeTabPopoverController: NSObject {
 
     private func configurePreview() {
         previewBox.wantsLayer = true
-        previewBox.layer?.backgroundColor = IntegratedPanelTheme.header.cgColor
+        updatePreviewAppearance()
         previewBox.layer?.cornerRadius = 6
         previewBox.isHidden = true
         previewBox.toolTip = "クリックまたはスペースで大きく表示"
@@ -905,10 +921,10 @@ extension EdgeTabPopoverController: NSTableViewDataSource, NSTableViewDelegate {
         guard items.indices.contains(row) else { return nil }
         let item = items[row]
         let identifier = NSUserInterfaceItemIdentifier("EdgeTabRow")
-        let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView
+        let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? ThemedTextTableCellView
             ?? Self.makeCell(identifier: identifier)
         cell.textField?.stringValue = item.name
-        cell.textField?.textColor = IntegratedPanelTheme.text
+        cell.applyStyle()
         cell.imageView?.image = WorkspaceIconProvider.shared.quickIcon(for: item)
         WorkspaceIconProvider.shared.resolveIcon(for: item) { [weak tableView] image in
             // 解決が返るころには別のフォルダを映しているかもしれないので、行が
@@ -922,8 +938,8 @@ extension EdgeTabPopoverController: NSTableViewDataSource, NSTableViewDelegate {
         return cell
     }
 
-    private static func makeCell(identifier: NSUserInterfaceItemIdentifier) -> NSTableCellView {
-        let cell = NSTableCellView()
+    private static func makeCell(identifier: NSUserInterfaceItemIdentifier) -> ThemedTextTableCellView {
+        let cell = ThemedTextTableCellView()
         cell.identifier = identifier
         let icon = NSImageView()
         icon.imageScaling = .scaleProportionallyUpOrDown
@@ -936,6 +952,9 @@ extension EdgeTabPopoverController: NSTableViewDataSource, NSTableViewDelegate {
         }
         cell.imageView = icon
         cell.textField = label
+        cell.normalTextColor = IntegratedPanelTheme.text
+        cell.emphasizedTextColor = IntegratedPanelTheme.emphasizedText
+        cell.applyStyle()
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
             icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
@@ -1069,9 +1088,12 @@ final class EdgeTabIconItem: NSCollectionViewItem {
     private let label = NSTextField(labelWithString: "")
 
     override var isSelected: Bool {
-        didSet { view.layer?.backgroundColor = isSelected
-            ? IntegratedPanelTheme.activeTab.cgColor
-            : NSColor.clear.cgColor
+        didSet {
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                view.layer?.backgroundColor = isSelected
+                    ? IntegratedPanelTheme.activeTab.cgColor
+                    : NSColor.clear.cgColor
+            }
         }
     }
 

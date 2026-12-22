@@ -8,24 +8,40 @@ import FinderAICore
 /// 選んでいる1本は、地の色と細い縁の両方で示す——色だけだと、暗い配色では
 /// 隣と見分けが付かない。
 @MainActor
-private final class SessionTabButton: NSButton {
+private final class SessionTabButton: HoverActionButton {
     var isActiveTab = false {
         didSet { needsDisplay = true }
     }
     override var wantsUpdateLayer: Bool { false }
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        hoverStyle = .custom
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        hoverStyle = .custom
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(
+            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+            xRadius: 5,
+            yRadius: 5
+        )
         if isActiveTab {
-            let path = NSBezierPath(
-                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-                xRadius: 5,
-                yRadius: 5
-            )
             IntegratedPanelTheme.activeTab.setFill()
             path.fill()
             IntegratedPanelTheme.accent.setStroke()
-            path.lineWidth = 1
+            path.lineWidth = isHoveredForTesting ? 1.5 : 1
             path.stroke()
+        } else if isHoveredForTesting {
+            let hoverFill = effectiveAppearance.isDark
+                ? NSColor.white.withAlphaComponent(0.09)
+                : NSColor.black.withAlphaComponent(0.06)
+            hoverFill.setFill()
+            path.fill()
         }
         super.draw(dirtyRect)
     }
@@ -64,8 +80,6 @@ final class DrawerContentViewController: NSViewController {
     private let sessionManager: any TerminalSessionManaging
     private let preferences: WorkspacePreferences
     private let themePainter = ThemedLayerPainter()
-    /// この区画の明るさ。押すたびに システム → ライト → ダーク と巡る。
-    private let appearanceButton = NSButton()
     /// The folder the browser is showing. There is no drawer-level "fixed"
     /// mode any more: whether a session moves with this is each session's own
     /// story — a shell the user put on screen follows (and actually `cd`s),
@@ -114,17 +128,17 @@ final class DrawerContentViewController: NSViewController {
     /// 右辺では横幅が足りないので、タブだけを2段目に降ろす。タブは常時可視が
     /// この画面の約束で、幅の都合で最初に潰れてよいものではない。
     private let tabRow = NSStackView()
-    private let toggleButton = NSButton()
+    private let toggleButton = HoverActionButton()
     private let divider = NSView()
     private let directoryImage = NSImageView()
     private let pathLabel = NSTextField(labelWithString: "Finder")
     private let sessionTabs = NSStackView()
-    private let placementButton = NSButton()
-    private let manageSessionsButton = NSButton()
-    private let newSessionButton = NSButton()
+    private let placementButton = HoverActionButton()
+    private let manageSessionsButton = HoverActionButton()
+    private let newSessionButton = HoverActionButton()
     /// いま見ているセッションをTerminal.appの窓にも出す（⌃⌘J）。
-    private let handOffButton = NSButton()
-    private let closeButton = NSButton()
+    private let handOffButton = HoverActionButton()
+    private let closeButton = HoverActionButton()
 
     /// 右辺で畳んだときの34pt幅の縦ストリップ。横並びのヘッダーは入らないので、
     /// アイコンだけの別の並びに差し替える。
@@ -133,10 +147,10 @@ final class DrawerContentViewController: NSViewController {
     private var pathWidthConstraint: NSLayoutConstraint!
 
     private let stripStack = NSStackView()
-    private let stripToggleButton = NSButton()
+    private let stripToggleButton = HoverActionButton()
     private let stripStatusIcon = NSImageView()
     private let stripBadge = NSTextField(labelWithString: "")
-    private let stripPlacementButton = NSButton()
+    private let stripPlacementButton = HoverActionButton()
 
     private let bodyView = NSView()
     private let terminalContainer = NSView()
@@ -196,37 +210,25 @@ final class DrawerContentViewController: NSViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func configureAppearanceButton() {
-        appearanceButton.title = ""
-        appearanceButton.isBordered = false
-        appearanceButton.imagePosition = .imageOnly
-        appearanceButton.contentTintColor = IntegratedPanelTheme.text
-        appearanceButton.target = self
-        appearanceButton.action = #selector(cycleAppearance)
-        refreshAppearanceButton()
-    }
-
-    private func refreshAppearanceButton() {
-        let mode = preferences.terminalAppearance
-        appearanceButton.image = NSImage(
-            systemSymbolName: mode.symbolName,
-            accessibilityDescription: "ターミナルの明るさ"
-        )
-        appearanceButton.contentTintColor = IntegratedPanelTheme.text
-        appearanceButton.toolTip = "ターミナルの明るさ：\(mode.title)（押すと切り替え）"
-    }
-
-    @objc private func cycleAppearance() {
-        preferences.terminalAppearance = preferences.terminalAppearance.next
-        NotificationCenter.default.post(name: .workspaceAppearanceDidChange, object: nil)
-    }
-
     /// 明るさを選び直したときに掛け替える。
     func applyAppearance() {
-        refreshAppearanceButton()
-        view.appearance = preferences.terminalAppearance.nsAppearance
-        themePainter.appearance = view.appearance
+        let resolved = preferences.terminalAppearance.resolvedForChildPane(
+            parentWindowAppearance: preferences.browserAppearance
+        )
+        view.appearance = resolved
+        themePainter.appearance = resolved
         themePainter.repaint()
+        if let activeView = activeSession?.contentView as? LoggingTerminalView {
+            activeView.appearance = nil
+            activeView.resolveThemeColors()
+        }
+        if isViewLoaded, let renderedPlan {
+            rebuildTabStrip(
+                rows: renderedTabs,
+                plan: renderedPlan,
+                hiddenRunningCount: renderedHiddenCount
+            )
+        }
     }
 
     /// ターミナルの見出しに、ウインドウの目印の色を掛ける。本文の地は変えない。
@@ -240,12 +242,26 @@ final class DrawerContentViewController: NSViewController {
         let root = ThemedRootView()
         // ファイル一覧とは別に明るさを選べる。一覧は明るく、ターミナルは暗く、
         // という組み合わせが要る。
-        root.appearance = preferences.terminalAppearance.nsAppearance
-        themePainter.appearance = root.appearance
+        let resolved = preferences.terminalAppearance.resolvedForChildPane(
+            parentWindowAppearance: preferences.browserAppearance
+        )
+        root.appearance = resolved
+        themePainter.appearance = resolved
         root.onAppearanceChanged = { [weak self] in self?.themePainter.repaint() }
-        // ターミナルへ渡る前に、セッションを回す鍵だけ横から取る。
+        // ターミナルへ渡る前に、セッションを回す鍵と文字サイズショートカットを横から取る。
         root.onKeyEquivalent = { [weak self] event in
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // US キーボードで Shift なしの ⌘= でも拡大できるように補う。
+            if modifiers == [.command], event.charactersIgnoringModifiers == "=" {
+                guard let self else { return false }
+                self.preferences.terminalFontSize = self.preferences.terminalFontSize + 1
+                NotificationCenter.default.post(
+                    name: .terminalFontSizeDidChange,
+                    object: nil,
+                    userInfo: ["fontSize": self.preferences.terminalFontSize]
+                )
+                return true
+            }
             guard let shortcut = SessionCycleShortcut.match(
                 characters: event.charactersIgnoringModifiers,
                 hasCommand: modifiers.contains(.command),
@@ -463,7 +479,8 @@ final class DrawerContentViewController: NSViewController {
     }
 
     private func configureHeader() {
-        themePainter.register(header, role: .frame) { IntegratedPanelTheme.header }
+        // ターミナル見出しも地を濁さずニュートラルに保つ。
+        themePainter.register(header) { IntegratedPanelTheme.header }
         // 畳んでいるときだけ開く。開いているときのシングルクリックは何もしない。
         header.onSingleClick = { [weak self] in
             guard let self, !self.expanded else { return }
@@ -480,6 +497,12 @@ final class DrawerContentViewController: NSViewController {
         toggleButton.target = self
         toggleButton.action = #selector(toggle)
         toggleButton.toolTip = "Terminalパネルを開く／隠す（⌘J）— ダブルクリックで大きさを切り替え"
+        toggleButton.hoverHint = WorkspaceHoverHint(
+            "Terminal パネルを開閉",
+            shortcut: "⌘J",
+            detail: "クリックで開閉・ヘッダーのダブルクリックで高さを切替",
+            demo: .drawerToggle
+        )
 
         themePainter.register(divider) { IntegratedPanelTheme.border }
 
@@ -515,6 +538,14 @@ final class DrawerContentViewController: NSViewController {
         )
         placementButton.target = self
         placementButton.action = #selector(togglePlacement)
+        placementButton.hoverHintProvider = { [weak self] in
+            guard let self else { return nil }
+            let title = self.edge == .bottom ? "Terminal を右辺へ移動" : "Terminal を下辺へ移動"
+            let detail = self.edge == .bottom
+                ? "縦長のログや AI 会話を読むのに向いた右辺配置へ切替"
+                : "横幅を広く使える下辺配置へ切替"
+            return WorkspaceHoverHint(title, shortcut: "⌘⌥J", detail: detail, demo: .drawerEdge)
+        }
 
         configureIconButton(
             manageSessionsButton,
@@ -523,6 +554,10 @@ final class DrawerContentViewController: NSViewController {
         )
         manageSessionsButton.target = self
         manageSessionsButton.action = #selector(manageSessions)
+        manageSessionsButton.hoverHintProvider = { [weak self] in
+            let detail = self?.manageSessionsButton.toolTip ?? "実行中・バックグラウンドのセッション一覧を表示"
+            return WorkspaceHoverHint("セッション管理", shortcut: "⌘⇧T", detail: detail, demo: .sessions)
+        }
 
         configureIconButton(
             newSessionButton,
@@ -531,6 +566,11 @@ final class DrawerContentViewController: NSViewController {
         )
         newSessionButton.target = self
         newSessionButton.action = #selector(showNewSessionMenu)
+        newSessionButton.hoverHint = WorkspaceHoverHint(
+            "新しいセッションを開始",
+            detail: "現在のフォルダで Shell / Claude / Codex / AGY を開く",
+            demo: .newSession
+        )
 
         configureIconButton(
             handOffButton,
@@ -539,6 +579,13 @@ final class DrawerContentViewController: NSViewController {
         )
         handOffButton.target = self
         handOffButton.action = #selector(handOffActiveSessionFromButton)
+        handOffButton.hoverHintProvider = { [weak self] in
+            guard let self else { return nil }
+            let detail = self.canHandOffActiveSession
+                ? "同じ tmux セッションを macOS の Terminal.app 窓でも開く"
+                : Self.handOffUnavailableHint
+            return WorkspaceHoverHint("Terminal.app で開く", shortcut: "⌃⌘J", detail: detail, demo: .handOff)
+        }
 
         configureIconButton(
             closeButton,
@@ -547,9 +594,13 @@ final class DrawerContentViewController: NSViewController {
         )
         closeButton.target = self
         closeButton.action = #selector(closeSession)
+        closeButton.hoverHint = WorkspaceHoverHint(
+            "セッションを閉じる",
+            detail: "表示中のターミナルセッションを終了／デタッチ"
+        )
 
         configureStrip()
-        configureAppearanceButton()
+        // 外観切替ボタンは設定（⌘,）へ集約し、ヘッダーの 3 段階ボタンを外す。
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -561,7 +612,6 @@ final class DrawerContentViewController: NSViewController {
                 pathLabel,
                 spacer,
                 sessionTabs,
-                appearanceButton,
                 placementButton,
                 manageSessionsButton,
                 newSessionButton,
@@ -593,7 +643,7 @@ final class DrawerContentViewController: NSViewController {
             directoryImage.heightAnchor.constraint(equalToConstant: 14),
             pathWidthConstraint
         ])
-        for button in [placementButton, manageSessionsButton, newSessionButton, closeButton] {
+        for button in [placementButton, manageSessionsButton, newSessionButton, handOffButton, closeButton] {
             NSLayoutConstraint.activate([
                 button.widthAnchor.constraint(equalToConstant: 26),
                 button.heightAnchor.constraint(equalToConstant: 26)
@@ -614,6 +664,12 @@ final class DrawerContentViewController: NSViewController {
         stripToggleButton.target = self
         stripToggleButton.action = #selector(toggle)
         stripToggleButton.toolTip = "Terminalパネルを開く（⌘J）"
+        stripToggleButton.hoverHint = WorkspaceHoverHint(
+            "Terminal パネルを開く",
+            shortcut: "⌘J",
+            detail: "畳んでいるターミナルパネルを展開",
+            demo: .drawerToggle
+        )
 
         stripStatusIcon.image = NSImage(
             systemSymbolName: "terminal",
@@ -783,6 +839,12 @@ final class DrawerContentViewController: NSViewController {
         placementButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
         placementButton.toolTip = label
         stripPlacementButton.toolTip = label
+        stripPlacementButton.hoverHint = WorkspaceHoverHint(
+            edge == .bottom ? "Terminal を右辺へ移動" : "Terminal を下辺へ移動",
+            shortcut: "⌘⌥J",
+            detail: "パネルの配置を下辺／右辺で切り替え",
+            demo: .drawerEdge
+        )
     }
 
     /// `takesOverMountedElsewhere`は、他のウインドウに出ている中身を取り寄せて
@@ -1195,6 +1257,10 @@ final class DrawerContentViewController: NSViewController {
         button.menu = sessionContextMenu(for: session)
         button.isActiveTab = row.isActive
         button.toolTip = row.tooltip
+        button.hoverHint = WorkspaceHoverHint(
+            row.compactTitle,
+            detail: "\(row.tooltip) — クリックで切替・右クリックで操作"
+        )
         button.translatesAutoresizingMaskIntoConstraints = false
         // 必須にしない。必須だと「この幅でなければならない」がパネルの
         // 最小幅になり、タブが増えるほどパネルが横へ育ってファイル一覧を
@@ -1219,6 +1285,12 @@ final class DrawerContentViewController: NSViewController {
         if overflow > 0 { reasons.append("帯に入り切らないぶん\(overflow)件") }
         if hidden > 0 { reasons.append("隠して実行中\(hidden)件") }
         chip.toolTip = reasons.joined(separator: "・") + " — 押すと一覧（⌘⇧T）で選べます"
+        chip.hoverHint = WorkspaceHoverHint(
+            "隠れているセッション（+\(count)）",
+            shortcut: "⌘⇧T",
+            detail: reasons.joined(separator: "・") + " — クリックで管理一覧を開く",
+            demo: .sessions
+        )
         chip.translatesAutoresizingMaskIntoConstraints = false
         let width = chip.widthAnchor.constraint(
             equalToConstant: DrawerTabStripPlanner.overflowChipWidth
@@ -1261,6 +1333,7 @@ final class DrawerContentViewController: NSViewController {
         emptyState.isHidden = true
         let terminal = session.contentView
         terminal.translatesAutoresizingMaskIntoConstraints = false
+        terminal.appearance = nil
         terminalContainer.addSubview(terminal)
         NSLayoutConstraint.activate([
             terminal.leadingAnchor.constraint(equalTo: terminalContainer.leadingAnchor, constant: 8),
@@ -1268,6 +1341,7 @@ final class DrawerContentViewController: NSViewController {
             terminal.topAnchor.constraint(equalTo: terminalContainer.topAnchor, constant: 6),
             terminal.bottomAnchor.constraint(equalTo: terminalContainer.bottomAnchor, constant: -6)
         ])
+        (terminal as? LoggingTerminalView)?.resolveThemeColors()
         mountedSessionID = session.id
     }
 

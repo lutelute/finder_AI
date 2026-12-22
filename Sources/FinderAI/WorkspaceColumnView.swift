@@ -593,11 +593,26 @@ private final class WorkspaceColumnCellView: NSTableCellView {
     /// it before applying, so a reused cell never receives a stale icon.
     var representedURL: URL?
 
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { applyEmphasisColors() }
+    }
+
+    private func applyEmphasisColors() {
+        let emphasized = backgroundStyle == .emphasized
+        label.textColor = emphasized
+            ? IntegratedPanelTheme.emphasizedText
+            : IntegratedPanelTheme.text
+        chevron.contentTintColor = emphasized
+            ? IntegratedPanelTheme.emphasizedSecondaryText
+            : IntegratedPanelTheme.secondaryText
+    }
+
     func configure(name: String, image: NSImage, isDirectory: Bool) {
         label.show(name)
         iconView.image = image
         // The chevron says "this one goes deeper"; a file has nowhere to go.
         chevron.isHidden = !isDirectory
+        applyEmphasisColors()
     }
 
     func updateIcon(_ image: NSImage) {

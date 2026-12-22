@@ -57,23 +57,42 @@ final class WorkspaceTintStrengthPreview: NSView {
             .setFill()
         cell.fill()
 
-        let framed = { (color: NSColor) in
-            ThemedLayerPainter.blend(tint, into: color, isDark: isDark, strength: self.strength)
-        }
-        // 上の見出し（タイトルバーとツールバーのぶん）
-        framed(IntegratedPanelTheme.header).setFill()
-        NSRect(x: cell.minX, y: cell.minY, width: cell.width, height: cell.height * 0.42).fill()
-        // 左のサイドバー
-        framed(IntegratedPanelTheme.sidebar).setFill()
-        NSRect(
+        // 上の見出し（ネイティブのニュートラルなタイトルバー＋右上にカラーバッジ）
+        ThemedLayerPainter
+            .blend(nil, into: IntegratedPanelTheme.header, isDark: isDark)
+            .setFill()
+        let headerHeight = cell.height * 0.34
+        NSRect(x: cell.minX, y: cell.minY, width: cell.width, height: headerHeight).fill()
+
+        // 左のサイドバー（すりガラス地にほのかに色を重ねた雰囲気）
+        let sidebarRect = NSRect(
             x: cell.minX,
-            y: cell.minY + cell.height * 0.42,
+            y: cell.minY + headerHeight,
             width: cell.width * 0.34,
-            height: cell.height * 0.58
-        ).fill()
-        // 上端の帯。混ぜない一色なので濃さでは変わらない。
-        WorkspaceWindowTintPalette.color(for: tint).setFill()
-        NSRect(x: cell.minX, y: cell.minY, width: cell.width, height: 2.5).fill()
+            height: cell.height - headerHeight
+        )
+        ThemedLayerPainter
+            .blend(nil, into: IntegratedPanelTheme.sidebar, isDark: isDark)
+            .setFill()
+        sidebarRect.fill()
+        let veilAlpha = 0.06 + 0.16 * CGFloat(WorkspaceWindowTint.clampedStrength(strength))
+        let accent = WorkspaceWindowTintPalette.color(for: tint)
+        accent.withAlphaComponent(veilAlpha).setFill()
+        sidebarRect.fill()
+
+        // タイトルバー右端のカラーバッジ
+        let pill = NSRect(
+            x: cell.maxX - 13,
+            y: cell.minY + (headerHeight - 6) * 0.5,
+            width: 10,
+            height: 6
+        )
+        accent.setFill()
+        NSBezierPath(roundedRect: pill, xRadius: 3, yRadius: 3).fill()
+
+        // 上端と左端の L 字帯。混ぜない一色なので濃さでは変わらない。
+        NSRect(x: cell.minX, y: cell.minY + headerHeight - 2, width: cell.width, height: 2.5).fill()
+        NSRect(x: cell.minX, y: cell.minY + headerHeight, width: 2.5, height: cell.height - headerHeight).fill()
 
         NSGraphicsContext.restoreGraphicsState()
         IntegratedPanelTheme.border.setStroke()

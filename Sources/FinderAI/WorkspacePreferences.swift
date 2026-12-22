@@ -66,6 +66,7 @@ struct WorkspacePreferences {
         static let windowPeek = "workspace.windowPeek"
         static let browserAppearance = "workspace.browserAppearance"
         static let terminalAppearance = "workspace.terminalAppearance"
+        static let terminalFontSize = "workspace.terminalFontSize"
         static let newWindowDirectory = "workspace.newWindowDirectory"
         static let windowTintStrength = "workspace.windowTintStrength"
     }
@@ -110,23 +111,45 @@ struct WorkspacePreferences {
         }
     }
 
-    /// ファイル一覧の明るさ。
+    /// ファイル一覧の明るさ。既定は macOS 本体に追従する「システム」。
     var browserAppearance: WorkspaceAppearance {
-        get { Self.appearance(defaults.string(forKey: Key.browserAppearance)) }
+        get { Self.appearance(defaults.string(forKey: Key.browserAppearance), fallback: .system) }
         nonmutating set { defaults.set(newValue.rawValue, forKey: Key.browserAppearance) }
     }
 
     /// ターミナルの明るさ。一覧とは別に持つ——一覧は明るく、ターミナルは暗く、
-    /// という組み合わせが要る。
+    /// という組み合わせが要る。tmux / AI セッションの色崩れを防ぐため既定はダーク。
     var terminalAppearance: WorkspaceAppearance {
-        get { Self.appearance(defaults.string(forKey: Key.terminalAppearance)) }
+        get { Self.appearance(defaults.string(forKey: Key.terminalAppearance), fallback: .dark) }
         nonmutating set { defaults.set(newValue.rawValue, forKey: Key.terminalAppearance) }
     }
 
-    /// 既定はダーク。これまでずっとダーク一色だったので、何も選んでいない人の
-    /// 見た目を変えない。
-    private static func appearance(_ raw: String?) -> WorkspaceAppearance {
-        guard let raw, let value = WorkspaceAppearance(rawValue: raw) else { return .dark }
+    /// ターミナルの文字サイズ（pt）。既定は 13pt、9〜24pt の範囲で調整可能。
+    static let defaultTerminalFontSize: Double = 13
+    static let terminalFontSizeRange: ClosedRange<Double> = 9...24
+
+    var terminalFontSize: Double {
+        get {
+            guard defaults.object(forKey: Key.terminalFontSize) != nil else {
+                return Self.defaultTerminalFontSize
+            }
+            let raw = defaults.double(forKey: Key.terminalFontSize)
+            guard raw.isFinite else { return Self.defaultTerminalFontSize }
+            return min(max(raw.rounded(), Self.terminalFontSizeRange.lowerBound), Self.terminalFontSizeRange.upperBound)
+        }
+        nonmutating set {
+            let clamped = newValue.isFinite
+                ? min(max(newValue.rounded(), Self.terminalFontSizeRange.lowerBound), Self.terminalFontSizeRange.upperBound)
+                : Self.defaultTerminalFontSize
+            defaults.set(clamped, forKey: Key.terminalFontSize)
+        }
+    }
+
+    private static func appearance(
+        _ raw: String?,
+        fallback: WorkspaceAppearance
+    ) -> WorkspaceAppearance {
+        guard let raw, let value = WorkspaceAppearance(rawValue: raw) else { return fallback }
         return value
     }
 

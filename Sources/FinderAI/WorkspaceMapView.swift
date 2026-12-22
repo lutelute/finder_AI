@@ -1759,7 +1759,11 @@ final class WorkspaceMapView: NSView {
         let draggingItems: [NSDraggingItem] = dragged.compactMap { item in
             guard let writer = WorkspaceDragDrop.pasteboardWriter(for: item.url) else { return nil }
             let dragItem = NSDraggingItem(pasteboardWriter: writer)
-            let icon = WorkspaceIconProvider.shared.quickIcon(for: item)
+            let groupColor = itemGroups?.effectiveFolderColor(for: item.name)
+            let icon = WorkspaceIconProvider.shared.quickIcon(
+                for: item,
+                fallbackFolderColor: groupColor
+            )
             // 掴んだ点の場所から出す。掴んだ場所と絵が離れていると、何を掴んだのか分からない。
             dragItem.setDraggingFrame(
                 NSRect(x: point.x - 16, y: point.y - 16, width: 32, height: 32),
@@ -2010,14 +2014,21 @@ extension WorkspaceMapView: NSTableViewDataSource, NSTableViewDelegate {
         cell.representedURL = item.url
         // 束の中の行は、レールのぶんだけ右へ寄せる。
         let depth = listSections[safe: row].flatMap { $0 }?.depth ?? 0
+        let groupColor = itemGroups?.effectiveFolderColor(for: item.name)
         cell.configure(
             name: item.name,
-            image: WorkspaceIconProvider.shared.quickIcon(for: item),
+            image: WorkspaceIconProvider.shared.quickIcon(
+                for: item,
+                fallbackFolderColor: groupColor
+            ),
             indent: listSections.contains(where: { $0 != nil })
                 ? WorkspaceGroupRail.x(atLevel: depth) + WorkspaceGroupRail.width + 9
                 : 12
         )
-        WorkspaceIconProvider.shared.resolveIcon(for: item) { [weak cell] image in
+        WorkspaceIconProvider.shared.resolveIcon(
+            for: item,
+            fallbackFolderColor: groupColor
+        ) { [weak cell] image in
             guard let cell, cell.representedURL == item.url else { return }
             cell.updateIcon(image)
         }
@@ -2121,7 +2132,7 @@ private extension Array {
 extension WorkspaceMapView {
     /// 名前より右の列。字だけなので、アイコンも編集も持たない。
     static func makeTextCell(identifier: NSUserInterfaceItemIdentifier) -> NSTableCellView {
-        let cell = NSTableCellView()
+        let cell = ThemedTextTableCellView()
         cell.identifier = identifier
         let label = NSTextField(labelWithString: "")
         label.font = .systemFont(ofSize: 11)
@@ -2135,6 +2146,9 @@ extension WorkspaceMapView {
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
         cell.textField = label
+        cell.normalTextColor = IntegratedPanelTheme.secondaryText
+        cell.emphasizedTextColor = IntegratedPanelTheme.emphasizedSecondaryText
+        cell.applyStyle()
         return cell
     }
 
@@ -2397,11 +2411,22 @@ private final class WorkspaceOtherCellView: NSTableCellView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            label.textColor = backgroundStyle == .emphasized
+                ? IntegratedPanelTheme.emphasizedText
+                : IntegratedPanelTheme.text
+        }
+    }
+
     func configure(name: String, image: NSImage, indent: CGFloat = 12) {
         label.show(name)
         label.toolTip = name
         iconView.image = image
         self.indent.constant = indent
+        label.textColor = backgroundStyle == .emphasized
+            ? IntegratedPanelTheme.emphasizedText
+            : IntegratedPanelTheme.text
     }
 
     func updateIcon(_ image: NSImage) {

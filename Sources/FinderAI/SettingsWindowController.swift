@@ -16,8 +16,24 @@ final class SettingsWindowController: NSWindowController {
 
     private let sessionManager: any TerminalSessionManaging
     private let preferences: WorkspacePreferences
+    private nonisolated(unsafe) var appearanceObserver: (any NSObjectProtocol)?
+    private nonisolated(unsafe) var fontSizeObserver: (any NSObjectProtocol)?
     /// 高さを測るために持っておく。窓の大きさは中身から決める。
     private var contentStack: NSStackView?
+
+    private let browserAppearanceControl = NSSegmentedControl(
+        labels: WorkspaceAppearance.allCases.map(\.title),
+        trackingMode: .selectOne,
+        target: nil,
+        action: nil
+    )
+    private let terminalAppearanceControl = NSSegmentedControl(
+        labels: WorkspaceAppearance.allCases.map(\.title),
+        trackingMode: .selectOne,
+        target: nil,
+        action: nil
+    )
+    private let appearanceCaption = NSTextField(wrappingLabelWithString: "")
 
     private let terminalEdgeControl = NSSegmentedControl(
         labels: ["下辺", "右辺"],
@@ -26,6 +42,9 @@ final class SettingsWindowController: NSWindowController {
         action: nil
     )
     private let terminalEdgeCaption = NSTextField(wrappingLabelWithString: "")
+    private let terminalFontSizeSlider = NSSlider()
+    private let terminalFontSizeValueLabel = NSTextField(labelWithString: "")
+    private let terminalFontSizeCaption = NSTextField(wrappingLabelWithString: "")
     private let persistCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let persistCaption = NSTextField(wrappingLabelWithString: "")
     private let loggingCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
@@ -95,7 +114,35 @@ final class SettingsWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         buildContent(in: window)
+        appearanceObserver = NotificationCenter.default.addObserver(
+            forName: .workspaceAppearanceDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncAppearanceControls() }
+        }
+        fontSizeObserver = NotificationCenter.default.addObserver(
+            forName: .terminalFontSizeDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncTerminalFontSizeControls() }
+        }
+        refresh()
     }
+
+    deinit {
+        if let appearanceObserver {
+            NotificationCenter.default.removeObserver(appearanceObserver)
+        }
+        if let fontSizeObserver {
+            NotificationCenter.default.removeObserver(fontSizeObserver)
+        }
+    }
+
+    var browserAppearanceControlForTesting: NSSegmentedControl { browserAppearanceControl }
+    var terminalAppearanceControlForTesting: NSSegmentedControl { terminalAppearanceControl }
+    var terminalFontSizeSliderForTesting: NSSlider { terminalFontSizeSlider }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
@@ -113,6 +160,8 @@ final class SettingsWindowController: NSWindowController {
     /// 開くたびに実体から読み直す。設定はここ以外（将来のメニューやコード）からも
     /// 変わり得る前提で、このウインドウは真実を写すだけにする。
     private func refresh() {
+        syncAppearanceControls()
+        syncTerminalFontSizeControls()
         terminalEdgeControl.selectedSegment = preferences.terminalEdge == .bottom ? 0 : 1
         edgeTabsCheckbox.state = preferences.edgeTabsEnabled ? .on : .off
         edgeTabsSideControl.selectedSegment = preferences.edgeTabsEdge == .left ? 0 : 1
@@ -180,6 +229,12 @@ final class SettingsWindowController: NSWindowController {
 
         let appTitle = NSTextField(labelWithString: "FinderAI")
         appTitle.font = .boldSystemFont(ofSize: 13)
+
+        browserAppearanceControl.target = self
+        browserAppearanceControl.action = #selector(changeBrowserAppearance)
+        terminalAppearanceControl.target = self
+        terminalAppearanceControl.action = #selector(changeTerminalAppearance)
+        appearanceCaption.stringValue = "ファイル一覧は既定で macOS 本体に追従し、ターミナルは tmux／AI セッションが見やすいダークが既定です。どちらも個別に変更できます。"
 
         terminalEdgeControl.target = self
         terminalEdgeControl.action = #selector(changeTerminalEdge)
@@ -271,6 +326,7 @@ final class SettingsWindowController: NSWindowController {
             sessionControlCaption,
             registrationCaption,
             terminalEdgeCaption,
+            terminalFontSizeCaption,
             persistCaption,
             loggingCaption,
             edgeTabsCaption,
@@ -279,6 +335,7 @@ final class SettingsWindowController: NSWindowController {
             edgeTabsMapCaption,
             edgeTabsAutoHideCaption,
             edgeTabsFinderCaption,
+            appearanceCaption,
             tintStrengthCaption,
             newWindowCaption,
             commitLabel,
@@ -362,7 +419,7 @@ final class SettingsWindowController: NSWindowController {
         tintStrengthSlider.setAccessibilityLabel("窓の色の濃さ")
         tintStrengthValueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         tintStrengthValueLabel.textColor = .secondaryLabelColor
-        tintStrengthCaption.stringValue = "窓ごとに付けた色を、額縁へどれだけ濃く敷くか。上の見本がそのまま窓の見え方です。濃くするほど見分けはつきますが、色を敷いた面の小さい字は読みにくくなります。既定（\(Int(WorkspaceWindowTint.defaultStrength * 100))%）は、その字が読める上限に置いてあります。"
+        tintStrengthCaption.stringValue = "窓の色（またはフォルダ色からの自動継承）を、半透明サイドバーにどれだけうっすら重ねるかを調整します。タイトルバー右のカラーバッジと L 字カラー帯は常に鮮やかに表示されます。"
         tintStrengthSlider.translatesAutoresizingMaskIntoConstraints = false
         tintStrengthPreview.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -370,6 +427,20 @@ final class SettingsWindowController: NSWindowController {
             tintStrengthPreview.widthAnchor.constraint(equalToConstant: 296),
             tintStrengthPreview.heightAnchor.constraint(equalToConstant: 44)
         ])
+        let browserAppearanceRow = NSStackView(views: [
+            NSTextField(labelWithString: "ファイル一覧"),
+            browserAppearanceControl
+        ])
+        browserAppearanceRow.orientation = .horizontal
+        browserAppearanceRow.spacing = 10
+
+        let terminalAppearanceRow = NSStackView(views: [
+            NSTextField(labelWithString: "ターミナル"),
+            terminalAppearanceControl
+        ])
+        terminalAppearanceRow.orientation = .horizontal
+        terminalAppearanceRow.spacing = 10
+
         let tintStrengthRow = NSStackView(views: [
             NSTextField(labelWithString: "色の濃さ"),
             tintStrengthSlider,
@@ -377,6 +448,40 @@ final class SettingsWindowController: NSWindowController {
         ])
         tintStrengthRow.orientation = .horizontal
         tintStrengthRow.spacing = 10
+
+        terminalFontSizeSlider.minValue = WorkspacePreferences.terminalFontSizeRange.lowerBound
+        terminalFontSizeSlider.maxValue = WorkspacePreferences.terminalFontSizeRange.upperBound
+        terminalFontSizeSlider.numberOfTickMarks = Int(
+            WorkspacePreferences.terminalFontSizeRange.upperBound
+                - WorkspacePreferences.terminalFontSizeRange.lowerBound
+        ) + 1
+        terminalFontSizeSlider.allowsTickMarkValuesOnly = true
+        terminalFontSizeSlider.isContinuous = true
+        terminalFontSizeSlider.controlSize = .small
+        terminalFontSizeSlider.target = self
+        terminalFontSizeSlider.action = #selector(changeTerminalFontSize)
+        terminalFontSizeSlider.setAccessibilityLabel("ターミナルの文字サイズ")
+        terminalFontSizeSlider.translatesAutoresizingMaskIntoConstraints = false
+        terminalFontSizeSlider.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        terminalFontSizeValueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        terminalFontSizeValueLabel.textColor = .secondaryLabelColor
+        let resetFontButton = NSButton(
+            title: "標準",
+            target: self,
+            action: #selector(resetTerminalFontSizeFromSettings)
+        )
+        resetFontButton.bezelStyle = .rounded
+        resetFontButton.controlSize = .small
+        terminalFontSizeCaption.stringValue = "開いているすべてのターミナルに即時反映されます。⌘-（小さく）／⌘+（大きく）／⌘0（標準）でも切り替えられます。"
+        let fontSizeRow = NSStackView(views: [
+            NSTextField(labelWithString: "文字サイズ"),
+            terminalFontSizeSlider,
+            terminalFontSizeValueLabel,
+            resetFontButton
+        ])
+        fontSizeRow.orientation = .horizontal
+        fontSizeRow.alignment = .centerY
+        fontSizeRow.spacing = 8
 
         let placementRow = NSStackView(views: [
             NSTextField(labelWithString: "パネルの位置"),
@@ -395,6 +500,7 @@ final class SettingsWindowController: NSWindowController {
         let stack = NSStackView(views: [
             title,
             placementRow, indented(terminalEdgeCaption),
+            fontSizeRow, indented(terminalFontSizeCaption),
             persistCheckbox, indented(persistCaption),
             loggingCheckbox, indented(loggingCaption), indented(openLogs),
             aiSeparator,
@@ -404,6 +510,9 @@ final class SettingsWindowController: NSWindowController {
             registrationCaption, registrationRow,
             windowSeparator,
             windowTitle,
+            browserAppearanceRow,
+            terminalAppearanceRow,
+            indented(appearanceCaption),
             tintStrengthRow,
             indented(tintStrengthPreview), indented(tintStrengthCaption),
             newWindowPathLabel,
@@ -516,7 +625,10 @@ final class SettingsWindowController: NSWindowController {
             return
         }
         for (index, url) in urls.enumerated() {
-            let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: url.path))
+            let icon = NSImageView(
+                image: WorkspaceIconProvider.shared.coloredFolderIcon(for: url)
+                    ?? NSWorkspace.shared.icon(forFile: url.path)
+            )
             icon.imageScaling = .scaleProportionallyUpOrDown
             let label = NSTextField(labelWithString: url.lastPathComponent)
             label.font = .systemFont(ofSize: 12)
@@ -548,6 +660,58 @@ final class SettingsWindowController: NSWindowController {
             ])
             edgeTabsList.addArrangedSubview(row)
         }
+    }
+
+    private func syncAppearanceControls() {
+        let all = WorkspaceAppearance.allCases
+        if let idx = all.firstIndex(of: preferences.browserAppearance) {
+            browserAppearanceControl.selectedSegment = idx
+        }
+        if let idx = all.firstIndex(of: preferences.terminalAppearance) {
+            terminalAppearanceControl.selectedSegment = idx
+        }
+        window?.appearance = preferences.browserAppearance.nsAppearance
+    }
+
+    @objc private func changeBrowserAppearance() {
+        let all = WorkspaceAppearance.allCases
+        guard all.indices.contains(browserAppearanceControl.selectedSegment) else { return }
+        preferences.browserAppearance = all[browserAppearanceControl.selectedSegment]
+        NotificationCenter.default.post(name: .workspaceAppearanceDidChange, object: nil)
+    }
+
+    @objc private func changeTerminalAppearance() {
+        let all = WorkspaceAppearance.allCases
+        guard all.indices.contains(terminalAppearanceControl.selectedSegment) else { return }
+        preferences.terminalAppearance = all[terminalAppearanceControl.selectedSegment]
+        NotificationCenter.default.post(name: .workspaceAppearanceDidChange, object: nil)
+    }
+
+    private func syncTerminalFontSizeControls() {
+        let size = preferences.terminalFontSize
+        terminalFontSizeSlider.doubleValue = size
+        terminalFontSizeValueLabel.stringValue = "\(Int(size.rounded())) pt"
+    }
+
+    @objc private func changeTerminalFontSize() {
+        let rounded = terminalFontSizeSlider.doubleValue.rounded()
+        preferences.terminalFontSize = rounded
+        syncTerminalFontSizeControls()
+        NotificationCenter.default.post(
+            name: .terminalFontSizeDidChange,
+            object: nil,
+            userInfo: ["fontSize": preferences.terminalFontSize]
+        )
+    }
+
+    @objc private func resetTerminalFontSizeFromSettings() {
+        preferences.terminalFontSize = WorkspacePreferences.defaultTerminalFontSize
+        syncTerminalFontSizeControls()
+        NotificationCenter.default.post(
+            name: .terminalFontSizeDidChange,
+            object: nil,
+            userInfo: ["fontSize": preferences.terminalFontSize]
+        )
     }
 
     @objc private func changeTerminalEdge() {

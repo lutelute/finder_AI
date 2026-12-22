@@ -24,11 +24,19 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private let preferences: WorkspacePreferences
     private let sessionManager: any TerminalSessionManaging
     private let themePainter = ThemedLayerPainter()
-    /// ウインドウ上端の色の帯。面の色だけでは弱いときの、もう一段の手掛かり。
-    /// 色なしのときは高さ0にして、いまの見た目を一切崩さない。
+    /// ウインドウ上端と左端の色の帯。面の色だけでは弱いときの、もう一段の手掛かり。
+    /// カスケード配置で重なった窓でも上縁・左縁が覗くので、L字に置くと一目で識別できる。
+    /// 色なしのときは高さ・幅とも0にして、いまの見た目を一切崩さない。
     private let tintBar = NSView()
     private var tintBarHeight: NSLayoutConstraint!
+    private let tintLeftBar = NSView()
+    private var tintLeftBarWidth: NSLayoutConstraint!
+    /// タイトルバー右端に出すカラーピル。背景を濁さずウインドウの色と継承元を一目で示し、クリックで色変更もできる。
+    private let tintBadgeAccessory = NSTitlebarAccessoryViewController()
+    private let tintBadgePill = HoverActionButton()
+    private let tintBadgeLabel = NSTextField(labelWithString: "")
     private var rootController: NSViewController!
+    private nonisolated(unsafe) var folderColorObserver: (any NSObjectProtocol)?
 
     /// このウインドウの通し番号。閉じても詰め直さないので、セッション中ずっと
     /// 同じ番号を指す——並び替えで動く番号は覚えられない。
@@ -97,12 +105,16 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.contentViewController = rootController
         super.init(window: window)
         // 塗りの控えはsuper.initの後で。それより前は自分を触れない。
-        root.onAppearanceChanged = { [weak self] in self?.themePainter.repaint() }
+        root.onAppearanceChanged = { [weak self] in
+            self?.themePainter.repaint()
+            self?.applyTitlebarTint()
+        }
         themePainter.register(root, role: .frame) { IntegratedPanelTheme.background }
         // タイトルバーの素材と文字色を中身に合わせる。掛けないと、暗い中身の上に
         // 明るいタイトルバーが乗ったままになる。
         window.appearance = preferences.browserAppearance.nsAppearance
         window.delegate = self
+        installTitlebarTintBadge(in: window)
 
         rootController.addChild(leftPane)
         rootController.addChild(terminal)
@@ -115,17 +127,23 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         paneSplit.addArrangedSubview(leftPane.view)
         paneSplit.delegate = self
 
-        [paneSplit, terminal.view, tintBar].forEach {
+        [paneSplit, terminal.view, tintBar, tintLeftBar].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview($0)
         }
         tintBar.wantsLayer = true
         tintBarHeight = tintBar.heightAnchor.constraint(equalToConstant: 0)
+        tintLeftBar.wantsLayer = true
+        tintLeftBarWidth = tintLeftBar.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             tintBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             tintBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             tintBar.topAnchor.constraint(equalTo: root.topAnchor),
-            tintBarHeight
+            tintBarHeight,
+            tintLeftBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            tintLeftBar.topAnchor.constraint(equalTo: tintBar.bottomAnchor),
+            tintLeftBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            tintLeftBarWidth
         ])
         terminalEdge = preferences.terminalEdge
         requestedTerminalThickness = preferences.terminalThickness(for: terminalEdge)
@@ -148,6 +166,20 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         updateWindowMinimumSize()
 
         if preferences.splitEnabled { setSplitEnabled(true) }
+        folderColorObserver = NotificationCenter.default.addObserver(
+            forName: .workspaceFolderColorDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshInheritedTint() }
+        }
+        refreshInheritedTint(notifyCoordinator: false)
+    }
+
+    deinit {
+        if let folderColorObserver {
+            NotificationCenter.default.removeObserver(folderColorObserver)
+        }
     }
 
     /// A pane reports its folder and its focus; the terminal and the title follow
@@ -159,6 +191,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             guard pane === self.activePane else { return }
             self.terminal.setDirectory(url)
             self.window?.representedURL = url
+            self.refreshInheritedTint()
         }
         pane.onSelectionChange = { [weak self] in self?.onSelectionChanged?() }
         pane.onToggleTerminal = { [weak self] in self?.toggleTerminal() }
@@ -170,12 +203,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         // 色はペインではなく窓の持ちもの。どちらのペインのボタンから選んでも
         // 窓ぜんぶに掛かる。
         pane.onSelectTint = { [weak self] tint in self?.setTint(tint) }
+        pane.onSuppressInheritedTint = { [weak self] in self?.setTintSuppressed() }
         pane.onBecameActive = { [weak self, weak pane] in
             guard let self, let pane, pane !== self.activePane else { return }
             self.activePane = pane
             self.terminal.setDirectory(pane.currentDirectory)
             self.window?.representedURL = pane.currentDirectory
             self.updatePaneHighlight()
+            self.refreshInheritedTint()
             // 名前はコーディネータが決める（同名フォルダが重なったときだけ
             // 親を添える）。ここで直に書くと、その気配りを飛ばした名前が
             // 一瞬出てから上書きされる。
@@ -190,6 +225,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// 明るさを選び直したときに、この1枚ぶんを掛け替える。
     func applyAppearance() {
         let wanted = preferences.browserAppearance.nsAppearance
+        window?.appearance = wanted
         window?.contentViewController?.view.appearance = wanted
         themePainter.appearance = wanted
         themePainter.repaint()
@@ -201,27 +237,108 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         applyTitlebarTint()
     }
 
-    /// このウインドウの目印の色。`nil`なら従来どおりの灰。
-    private(set) var tint: WorkspaceWindowTint?
+    /// ウインドウのグループ（名前付きまたは色グループ）に関するメニュー項目を
+    /// ツールバー／タイトルバーの色メニューへ差し込むプロバイダ。
+    var windowGroupMenuItemsProvider: (() -> [NSMenuItem])? {
+        didSet {
+            leftPane.windowGroupMenuItemsProvider = windowGroupMenuItemsProvider
+            rightPane?.windowGroupMenuItemsProvider = windowGroupMenuItemsProvider
+        }
+    }
+
+    /// このウインドウに付けたグループ名（例：「査読」「研究」）。未設定は `nil`。
+    private(set) var windowGroupName: String?
+
+    /// 名前付きグループ・自動色グループ・未分類を統合したこのウインドウのグループ識別子。
+    var windowGroupKey: WorkspaceWindowGroupKey {
+        WorkspaceWindowGroupKey.resolve(groupName: windowGroupName, tint: tint)
+    }
+
+    /// ウインドウのグループ名が変わったときにコーディネータへ知らせる。
+    var onWindowGroupChanged: (() -> Void)?
+
+    /// ウインドウのグループ名を設定／解除する。タイトルバーバッジと一覧へ即時反映する。
+    func setWindowGroupName(_ name: String?, notifyCoordinator: Bool = true) {
+        let normalized = WorkspaceWindowGroupKey.normalizedName(name)
+        guard windowGroupName != normalized else { return }
+        windowGroupName = normalized
+        applyTitlebarTint()
+        if notifyCoordinator {
+            onWindowGroupChanged?()
+        }
+    }
+
+    /// ユーザーが明示的に選んだウインドウの色。スナップショットへ保存する対象。
+    private(set) var manualTint: WorkspaceWindowTint?
+    /// 親フォルダからの自動継承をこの窓だけ無効化しているか。
+    private var suppressesInheritedTint = false
+    /// 現在フォルダまたは祖先フォルダ／グループから自動継承された色。
+    private(set) var inheritedFolderColor: WorkspaceInheritedFolderColor?
+
+    /// このウインドウに実際に適用されている目印の色。手動指定があればそちらを優先し、
+    /// 無ければ親フォルダ（またはグループ）の色を自動継承する。
+    var tint: WorkspaceWindowTint? {
+        if let manualTint { return manualTint }
+        if suppressesInheritedTint { return nil }
+        return inheritedFolderColor?.windowTint
+    }
 
     /// 色が変わったら呼ばれる。コーディネータが構成を撮り直し、
     /// メニューの印と一覧を引き直すためのフック。ボタンから選んでも
     /// メニューから選んでも、後始末はここ一本に通す。
     var onTintChanged: (() -> Void)?
 
-    /// 目印の色を掛け替える。額縁（タイトルバー・ツールバー・サイドバー・
-    /// 下帯・ターミナルの見出し）にだけ効き、ファイル一覧の地は変わらない。
+    /// 目印の色を掛け替える。`nil` で手動指定を外してフォルダ色からの自動継承へ戻す。
     func setTint(_ tint: WorkspaceWindowTint?) {
-        self.tint = tint
-        themePainter.tint = tint
+        manualTint = tint
+        suppressesInheritedTint = false
+        applyEffectiveTint(notifyCoordinator: true)
+    }
+
+    /// 親フォルダに色が付いていても、このウインドウだけは色なしで固定する。
+    func setTintSuppressed() {
+        manualTint = nil
+        suppressesInheritedTint = true
+        applyEffectiveTint(notifyCoordinator: true)
+    }
+
+    /// 現在表示中フォルダ（および祖先フォルダ／親グループ）から継承色を再計算する。
+    func refreshInheritedTint(notifyCoordinator: Bool = true) {
+        let resolved = WorkspaceInheritedFolderColor.resolve(for: activePane.currentDirectory)
+        let previousTint = tint
+        let previousSource = inheritedFolderColor?.sourceName
+        inheritedFolderColor = resolved
+        if previousTint != tint || previousSource != resolved?.sourceName {
+            applyEffectiveTint(notifyCoordinator: notifyCoordinator)
+        }
+    }
+
+    private func applyEffectiveTint(notifyCoordinator: Bool) {
+        let effective = tint
+        let inheritedSource = (manualTint == nil && !suppressesInheritedTint)
+            ? inheritedFolderColor?.sourceName
+            : nil
+        themePainter.tint = effective
         themePainter.tintStrength = preferences.windowTintStrength
         themePainter.repaint()
-        leftPane.applyTint(tint)
-        rightPane?.applyTint(tint)
-        terminal.applyTint(tint)
+        leftPane.applyTint(
+            effective,
+            inheritedSourceName: inheritedSource,
+            hasInheritedOption: inheritedFolderColor != nil,
+            isSuppressed: suppressesInheritedTint
+        )
+        rightPane?.applyTint(
+            effective,
+            inheritedSourceName: inheritedSource,
+            hasInheritedOption: inheritedFolderColor != nil,
+            isSuppressed: suppressesInheritedTint
+        )
+        terminal.applyTint(effective)
         applyTitlebarTint()
         applyTintBar()
-        onTintChanged?()
+        if notifyCoordinator {
+            onTintChanged?()
+        }
     }
 
     /// 上端の帯を出す／消す。
@@ -232,51 +349,131 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private func applyTintBar() {
         tintBarHeight.constant = tint == nil ? 0 : WorkspaceWindowTint.barThickness
         tintBar.isHidden = tint == nil
+        tintLeftBarWidth.constant = tint == nil ? 0 : WorkspaceWindowTint.sideBarThickness
+        tintLeftBar.isHidden = tint == nil
         if let tint {
-            tintBar.layer?.backgroundColor = WorkspaceWindowTintPalette.color(for: tint).cgColor
+            let cgColor = WorkspaceWindowTintPalette.color(for: tint).cgColor
+            tintBar.layer?.backgroundColor = cgColor
+            tintLeftBar.layer?.backgroundColor = cgColor
         }
     }
 
     /// 濃さを選び直したときに、色はそのままで塗りだけやり直す。
     func refreshTintStrength() {
-        setTint(tint)
+        applyEffectiveTint(notifyCoordinator: true)
     }
 
-    /// タイトルバーを塗る。
+    /// タイトルバー右端のカラーピルを組み込む。色なしのときは完全に隠す。
+    private func installTitlebarTintBadge(in window: NSWindow) {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 140, height: 28))
+        tintBadgePill.title = ""
+        tintBadgePill.isBordered = false
+        tintBadgePill.hoverStyle = .accentPill
+        tintBadgePill.hoverCornerRadius = 9
+        tintBadgePill.target = self
+        tintBadgePill.action = #selector(openTintMenuFromTitlebar)
+        tintBadgePill.setAccessibilityLabel("このウインドウの色")
+        tintBadgePill.hoverHintProvider = { [weak self] in
+            guard let self else { return nil }
+            let groupName = self.windowGroupName
+            let tint = self.tint
+            guard groupName != nil || tint != nil else { return nil }
+            let inheritedSource = (self.manualTint == nil && !self.suppressesInheritedTint)
+                ? self.inheritedFolderColor?.sourceName
+                : nil
+            if let groupName {
+                let colorNote = tint.map { "・色：\($0.title)" } ?? ""
+                return WorkspaceHoverHint(
+                    "ウインドウグループ：\(groupName)",
+                    detail: "クリックでグループ変更・一括整列・タブ結合\(colorNote)",
+                    demo: .windowGroupFront
+                )
+            }
+            guard let tint else { return nil }
+            let detail = inheritedSource.map { "フォルダ「\($0)」から自動継承 — クリックで色・グループを変更" }
+                ?? "クリックしてウインドウの色やグループを変更"
+            return WorkspaceHoverHint("ウインドウの色：\(tint.title)", detail: detail, demo: .windowTint)
+        }
+        tintBadgePill.isHidden = true
+        tintBadgePill.translatesAutoresizingMaskIntoConstraints = false
+
+        tintBadgeLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        tintBadgeLabel.textColor = .white
+        tintBadgeLabel.lineBreakMode = .byTruncatingTail
+        tintBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        tintBadgePill.addSubview(tintBadgeLabel)
+        container.addSubview(tintBadgePill)
+        NSLayoutConstraint.activate([
+            tintBadgeLabel.leadingAnchor.constraint(equalTo: tintBadgePill.leadingAnchor, constant: 9),
+            tintBadgeLabel.trailingAnchor.constraint(equalTo: tintBadgePill.trailingAnchor, constant: -9),
+            tintBadgeLabel.topAnchor.constraint(equalTo: tintBadgePill.topAnchor, constant: 2),
+            tintBadgeLabel.bottomAnchor.constraint(equalTo: tintBadgePill.bottomAnchor, constant: -2),
+            tintBadgePill.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            tintBadgePill.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            tintBadgePill.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 4),
+            tintBadgePill.widthAnchor.constraint(lessThanOrEqualToConstant: 180)
+        ])
+
+        tintBadgeAccessory.view = container
+        tintBadgeAccessory.layoutAttribute = .trailing
+        tintBadgeAccessory.isHidden = true
+        window.addTitlebarAccessoryViewController(tintBadgeAccessory)
+    }
+
+    @objc private func openTintMenuFromTitlebar() {
+        activePane.presentTintMenu(anchoredTo: tintBadgePill)
+    }
+
+    var titlebarTintBadgeTextForTesting: String? {
+        tintBadgeAccessory.isHidden ? nil : tintBadgeLabel.stringValue
+    }
+
+    var titlebarTintBadgeButtonForTesting: HoverActionButton {
+        tintBadgePill
+    }
+
+    var activePaneForTesting: WorkspaceBrowserViewController {
+        activePane
+    }
+
+    /// タイトルバーの外観を中身に揃え、右端のカラーピルを更新する。
     ///
-    /// ここだけAppKitが描くので`ThemedLayerPainter`が届かない。
-    /// `titlebarAppearsTransparent`を立てると、その帯にウインドウの背景色が
-    /// 出る——`.fullSizeContentView`を持たないので、中身の配置は動かない。
-    /// 色を外したら透明を降ろす。立てたままにすると、色なしの窓だけ
-    /// 素材感の違うタイトルバーになる。
+    /// ネイティブ macOS のタイトルバー素材（Liquid Glass）を濁さずそのまま生かし、
+    /// ウインドウの識別は鮮やかなカラーピルと L 字カラー帯へ集約する。
     private func applyTitlebarTint() {
         guard let window else { return }
-        // **タイトルバーの文字色はウインドウの外観が決める。** 背景だけ塗っても
-        // 文字はついて来ない。ウインドウに外観を掛けていなかったので、中身を
-        // 暗くしていてもタイトルバーだけ明るい素材＋暗い文字のままで、そこへ
-        // 暗い色を敷いて文字が沈んだ（実機で確認）。
-        //
-        // 中身と同じ外観をウインドウにも掛ける。子のビューは自分の外観を
-        // 持っているので、ターミナルの明るさは巻き込まない。
         window.appearance = preferences.browserAppearance.nsAppearance
-        guard let tint else {
-            window.titlebarAppearsTransparent = false
-            window.backgroundColor = .windowBackgroundColor
+        window.titlebarAppearsTransparent = false
+        window.backgroundColor = .windowBackgroundColor
+
+        let effectiveTint = tint
+        let groupName = windowGroupName
+        guard effectiveTint != nil || groupName != nil else {
+            tintBadgePill.isHidden = true
+            tintBadgeAccessory.isHidden = true
+            tintBadgeLabel.stringValue = ""
             return
         }
-        let appearance = window.contentViewController?.view.effectiveAppearance
-            ?? window.effectiveAppearance
-        var painted: NSColor = .windowBackgroundColor
-        appearance.performAsCurrentDrawingAppearance {
-            painted = ThemedLayerPainter.blend(
-                tint,
-                into: IntegratedPanelTheme.header,
-                isDark: appearance.isDark,
-                strength: preferences.windowTintStrength
-            )
+        let inheritedSource = (manualTint == nil && !suppressesInheritedTint)
+            ? inheritedFolderColor?.sourceName
+            : nil
+        if let groupName {
+            tintBadgeLabel.stringValue = groupName
+        } else if let effectiveTint {
+            tintBadgeLabel.stringValue = inheritedSource.map { "\($0)（自動）" } ?? effectiveTint.title
         }
-        window.titlebarAppearsTransparent = true
-        window.backgroundColor = painted
+        tintBadgeLabel.textColor = effectiveTint == .amber
+            ? NSColor(srgbRed: 0.14, green: 0.09, blue: 0.0, alpha: 1)
+            : .white
+        let pillColor = effectiveTint.map { WorkspaceWindowTintPalette.color(for: $0) }
+            ?? IntegratedPanelTheme.accent
+        tintBadgePill.layer?.backgroundColor = pillColor.cgColor
+        tintBadgePill.isHidden = false
+        tintBadgeAccessory.isHidden = false
+        tintBadgeAccessory.view.layoutSubtreeIfNeeded()
+        let width = min(max(tintBadgePill.fittingSize.width + 18, 48), 200)
+        tintBadgeAccessory.view.frame.size = NSSize(width: width, height: 28)
     }
 
     func show() {
@@ -544,11 +741,11 @@ extension WorkspaceWindowController: NSSplitViewDelegate {
                 greaterThanOrEqualToConstant: Self.minimumBrowserHeight
             )
             constraints = [
-                browserView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                browserView.leadingAnchor.constraint(equalTo: tintLeftBar.trailingAnchor),
                 browserView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
                 browserView.topAnchor.constraint(equalTo: tintBar.bottomAnchor),
                 browserView.bottomAnchor.constraint(equalTo: terminalView.topAnchor),
-                terminalView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                terminalView.leadingAnchor.constraint(equalTo: tintLeftBar.trailingAnchor),
                 terminalView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
                 terminalView.bottomAnchor.constraint(equalTo: root.bottomAnchor)
             ]
@@ -558,7 +755,7 @@ extension WorkspaceWindowController: NSSplitViewDelegate {
                 greaterThanOrEqualToConstant: minimumBrowserWidth
             )
             constraints = [
-                browserView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                browserView.leadingAnchor.constraint(equalTo: tintLeftBar.trailingAnchor),
                 browserView.topAnchor.constraint(equalTo: tintBar.bottomAnchor),
                 browserView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
                 browserView.trailingAnchor.constraint(equalTo: terminalView.leadingAnchor),
@@ -615,6 +812,15 @@ extension WorkspaceWindowController: NSSplitViewDelegate {
             paneSplit.addArrangedSubview(pane.view)
             wire(pane)
             rightPane = pane
+            pane.windowGroupMenuItemsProvider = windowGroupMenuItemsProvider
+            pane.applyTint(
+                tint,
+                inheritedSourceName: (manualTint == nil && !suppressesInheritedTint)
+                    ? inheritedFolderColor?.sourceName
+                    : nil,
+                hasInheritedOption: inheritedFolderColor != nil,
+                isSuppressed: suppressesInheritedTint
+            )
             // Half a window is not enough for a sidebar and a readable list.
             leftPane.setSidebarVisible(false)
             paneSplit.layoutSubtreeIfNeeded()

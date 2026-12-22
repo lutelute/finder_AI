@@ -29,12 +29,38 @@ final class WorkspaceIconProvider {
         exactIcons.countLimit = 4096
     }
 
-    /// Never blocks: the exact icon when cached, a per-type stand-in otherwise.
-    func quickIcon(for item: WorkspaceItem) -> NSImage {
+    /// Never blocks: the exact icon when cached, a colored folder icon when tagged
+    /// (or inheriting a group color), or a per-type stand-in otherwise.
+    func quickIcon(
+        for item: WorkspaceItem,
+        fallbackFolderColor: WorkspaceFolderColor? = nil
+    ) -> NSImage {
+        if item.isColorableFolder, let color = item.folderColor ?? fallbackFolderColor {
+            return WorkspaceFolderColorPalette.folderIcon(for: color)
+        }
         if let cached = exactIcons.object(forKey: item.url.path as NSString) {
             return cached
         }
         return genericIcon(for: item)
+    }
+
+    /// URL から色付きフォルダならそのアイコンを返す（サイドバー・情報パネル向け）。
+    func coloredFolderIcon(for url: URL) -> NSImage? {
+        (url as NSURL).removeCachedResourceValue(forKey: .labelNumberKey)
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .labelNumberKey])
+        guard values?.isDirectory == true,
+              values?.isPackage != true,
+              let color = WorkspaceFolderColor(labelNumber: values?.labelNumber) else {
+            return nil
+        }
+        return WorkspaceFolderColorPalette.folderIcon(for: color)
+    }
+
+    /// フォルダ色を解除したときなどに古いキャッシュを落とす。
+    func invalidate(urls: [URL]) {
+        for url in urls {
+            exactIcons.removeObject(forKey: url.standardizedFileURL.path as NSString)
+        }
     }
 
     /// Resolves the file's real icon off the main thread. The completion runs
@@ -42,8 +68,14 @@ final class WorkspaceIconProvider {
     /// cached — `quickIcon` already returned it in that case.
     func resolveIcon(
         for item: WorkspaceItem,
+        fallbackFolderColor: WorkspaceFolderColor? = nil,
         completion: @escaping @MainActor (NSImage) -> Void
     ) {
+        // 色付きフォルダ（個別色またはグループ色）は FinderAI 描画の鮮やかなフォルダアイコンを使う。
+        // Launch Services に上書きさせると macOS 26 の動的フォルダ色が素の青へ戻る。
+        if item.isColorableFolder, (item.folderColor ?? fallbackFolderColor) != nil {
+            return
+        }
         let path = item.url.path
         guard exactIcons.object(forKey: path as NSString) == nil else { return }
         if pendingCallbacks[path] != nil {

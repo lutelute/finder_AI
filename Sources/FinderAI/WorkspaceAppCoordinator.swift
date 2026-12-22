@@ -54,6 +54,7 @@ final class WorkspaceAppCoordinator {
         }
         controller.onPreviewWindow = { [weak self] id in self?.previewWindow(id) }
         controller.onEndPreviewWindows = { [weak self] in self?.endWindowPreview() }
+        controller.windowGroupActions = makeWindowGroupActions()
         controller.windowsLayoutProvider = { [weak self] in
             guard let self else { return .init(screens: [], windows: [], frontmost: nil) }
             let front = self.lastKeyWorkspaceWindow
@@ -147,6 +148,7 @@ final class WorkspaceAppCoordinator {
                 self.lastKeyWorkspaceWindow = key
                 // 色の印は手前の1枚に付く。前面が変われば指す先も変わる。
                 self.refreshWindowTintMenu()
+                self.refreshWindowGroupMenu()
                 // 覗いていた1枚をそのまま使い始めたなら、浮かせたままにしない。
                 self.endWindowPreview()
                 self.windowsPanel?.refreshIfVisible()
@@ -163,6 +165,7 @@ final class WorkspaceAppCoordinator {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.windows.forEach { $0.applyAppearance() }
+                self.windowsPanel?.window?.appearance = self.preferences.browserAppearance.nsAppearance
                 self.refreshAppearanceMenus()
             }
         }
@@ -250,8 +253,19 @@ final class WorkspaceAppCoordinator {
         controller.onTintChanged = { [weak self] in
             self?.captureSnapshot()
             self?.refreshWindowTintMenu()
+            self?.refreshWindowGroupMenu()
             self?.windowsPanel?.refreshIfVisible()
             self?.edgeTabs.refreshWindowsOverview()
+        }
+        controller.onWindowGroupChanged = { [weak self] in
+            self?.captureSnapshot()
+            self?.refreshWindowGroupMenu()
+            self?.windowsPanel?.refreshIfVisible()
+            self?.edgeTabs.refreshWindowsOverview()
+        }
+        controller.windowGroupMenuItemsProvider = { [weak self, weak controller] in
+            guard let self, let controller else { return [] }
+            return self.windowGroupMenuItems(for: controller)
         }
         controller.onManageTerminalSessions = { [weak self] in
             self?.showTerminalSessionsPanel()
@@ -341,7 +355,8 @@ final class WorkspaceAppCoordinator {
             sessions: sessionManager.allSessions
                 .filter(\.isRunning)
                 .map { .init(directoryPath: $0.directoryURL.path, kind: $0.kind, target: $0.key.target) },
-            windowTints: open.map { $0.tint?.rawValue ?? "" }
+            windowTints: open.map { $0.manualTint?.rawValue ?? "" },
+            windowGroups: open.map { $0.windowGroupName ?? "" }
         )
         guard snapshot != lastCapturedSnapshot else { return }
         lastCapturedSnapshot = snapshot
@@ -386,12 +401,14 @@ final class WorkspaceAppCoordinator {
                 if index == 0 {
                     self.windows.first?.browser.navigate(to: url)
                     self.windows.first?.setTint(snapshot.tint(at: index))
+                    self.windows.first?.setWindowGroupName(snapshot.groupName(at: index))
                 } else if self.windows.count < Self.windowLimit {
                     if self.cascadePoint == .zero, let front = self.frontmostWindow {
                         self.cascadePoint = front.cascadeOrigin
                     }
                     let controller = self.makeWindow(directory: url)
                     controller.setTint(snapshot.tint(at: index))
+                    controller.setWindowGroupName(snapshot.groupName(at: index))
                     self.cascadePoint = controller.cascade(from: self.cascadePoint)
                     controller.show()
                 }
@@ -410,12 +427,14 @@ final class WorkspaceAppCoordinator {
                 if index == 0 {
                     self.windows.first?.browser.navigate(to: url)
                     self.windows.first?.setTint(snapshot.tint(at: index))
+                    self.windows.first?.setWindowGroupName(snapshot.groupName(at: index))
                 } else if self.windows.count < Self.windowLimit {
                     if self.cascadePoint == .zero, let front = self.frontmostWindow {
                         self.cascadePoint = front.cascadeOrigin
                     }
                     let controller = self.makeWindow(directory: url)
                     controller.setTint(snapshot.tint(at: index))
+                    controller.setWindowGroupName(snapshot.groupName(at: index))
                     self.cascadePoint = controller.cascade(from: self.cascadePoint)
                     controller.show()
                 }
@@ -598,6 +617,8 @@ final class WorkspaceAppCoordinator {
             panel.onOpenNew = { [weak self] in self?.newWindow() }
             panel.onPreview = { [weak self] id in self?.previewWindow(id) }
             panel.onEndPreview = { [weak self] in self?.endWindowPreview() }
+            panel.groupActions = makeWindowGroupActions()
+            panel.window?.appearance = preferences.browserAppearance.nsAppearance
             windowsPanel = panel
         }
         windowsPanel?.show()
@@ -673,16 +694,40 @@ final class WorkspaceAppCoordinator {
         guard let raw = sender.representedObject as? String,
               let mode = WorkspaceAppearance(rawValue: raw) else { return }
         preferences.browserAppearance = mode
-        windows.forEach { $0.applyAppearance() }
-        sender.menu?.items.forEach { $0.state = ($0 === sender) ? .on : .off }
+        NotificationCenter.default.post(name: .workspaceAppearanceDidChange, object: nil)
     }
 
     @objc func setTerminalAppearance(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let mode = WorkspaceAppearance(rawValue: raw) else { return }
         preferences.terminalAppearance = mode
-        windows.forEach { $0.applyAppearance() }
-        sender.menu?.items.forEach { $0.state = ($0 === sender) ? .on : .off }
+        NotificationCenter.default.post(name: .workspaceAppearanceDidChange, object: nil)
+    }
+
+    @objc func increaseTerminalFontSize() {
+        stepTerminalFontSize(by: 1)
+    }
+
+    @objc func decreaseTerminalFontSize() {
+        stepTerminalFontSize(by: -1)
+    }
+
+    @objc func resetTerminalFontSize() {
+        preferences.terminalFontSize = WorkspacePreferences.defaultTerminalFontSize
+        NotificationCenter.default.post(
+            name: .terminalFontSizeDidChange,
+            object: nil,
+            userInfo: ["fontSize": preferences.terminalFontSize]
+        )
+    }
+
+    private func stepTerminalFontSize(by delta: Double) {
+        preferences.terminalFontSize = preferences.terminalFontSize + delta
+        NotificationCenter.default.post(
+            name: .terminalFontSizeDidChange,
+            object: nil,
+            userInfo: ["fontSize": preferences.terminalFontSize]
+        )
     }
 
     private func refreshAppearanceMenus() {
@@ -742,6 +787,507 @@ final class WorkspaceAppCoordinator {
         }
     }
 
+    // MARK: - ウインドウグルーピング
+
+    private struct WindowGroupAssignmentTarget {
+        weak var controller: WorkspaceWindowController?
+        let groupName: String?
+    }
+
+    private struct WindowTintAssignmentTarget {
+        weak var controller: WorkspaceWindowController?
+        let tint: WorkspaceWindowTint?
+    }
+
+    private struct WindowGroupActionTarget {
+        let key: WorkspaceWindowGroupKey
+    }
+
+    private func makeWindowGroupActions() -> WorkspaceWindowGroupActions {
+        WorkspaceWindowGroupActions(
+            onBringGroupToFront: { [weak self] key in
+                self?.endWindowPreview()
+                self?.bringWindowGroupToFront(key)
+            },
+            onFocusOnlyGroup: { [weak self] key in
+                self?.endWindowPreview()
+                self?.focusOnlyWindowGroup(key)
+            },
+            onMoveGroupToActiveSpace: { [weak self] key in
+                self?.endWindowPreview()
+                self?.moveWindowGroupToActiveSpace(key, tileAfterMove: false)
+            },
+            onMoveAndTileGroupToActiveSpace: { [weak self] key in
+                self?.endWindowPreview()
+                self?.moveWindowGroupToActiveSpace(key, tileAfterMove: true)
+            },
+            onToggleGroupAllSpaces: { [weak self] key in
+                self?.endWindowPreview()
+                self?.toggleWindowGroupAllSpaces(key)
+            },
+            isGroupOnAllSpaces: { [weak self] key in
+                self?.isWindowGroupOnAllSpaces(key) ?? false
+            },
+            onTileGroup: { [weak self] key in
+                self?.endWindowPreview()
+                self?.tileWindowGroup(key)
+            },
+            onMergeGroupTabs: { [weak self] key in
+                self?.endWindowPreview()
+                self?.mergeWindowGroupIntoTabs(key)
+            },
+            onSplitGroupTabs: { [weak self] key in
+                self?.endWindowPreview()
+                self?.splitWindowGroupTabs(key)
+            },
+            onMiniaturizeGroup: { [weak self] key in
+                self?.endWindowPreview()
+                self?.miniaturizeWindowGroup(key)
+            },
+            windowMenuProvider: { [weak self] id in
+                self?.windowRowContextMenu(for: id)
+            }
+        )
+    }
+
+    private func existingNamedWindowGroups() -> [String] {
+        var seen: Set<String> = []
+        var ordered: [String] = []
+        for controller in windows {
+            if let name = controller.windowGroupName, seen.insert(name).inserted {
+                ordered.append(name)
+            }
+        }
+        return ordered
+    }
+
+    private func windows(in key: WorkspaceWindowGroupKey) -> [WorkspaceWindowController] {
+        windows.filter { $0.windowGroupKey == key && $0.window != nil }
+    }
+
+    /// 指定グループの全ウインドウをまとめて前面へ呼び出す（最小化中も戻す）。
+    func bringWindowGroupToFront(_ key: WorkspaceWindowGroupKey) {
+        let members = windows(in: key)
+        guard !members.isEmpty else { return }
+        for controller in members {
+            if controller.window?.isMiniaturized == true {
+                controller.window?.deminiaturize(nil)
+            }
+            controller.window?.orderFrontRegardless()
+        }
+        members.last?.show()
+        windowsPanel?.refreshIfVisible()
+    }
+
+    /// 指定グループだけを前面に残し、他グループの FinderAI ウインドウを一括で Dock へしまう。
+    func focusOnlyWindowGroup(_ key: WorkspaceWindowGroupKey) {
+        let members = windows(in: key)
+        guard !members.isEmpty else { return }
+        let memberIDs = Set(members.map(ObjectIdentifier.init))
+        for controller in windows where !memberIDs.contains(ObjectIdentifier(controller)) {
+            if controller.window?.isMiniaturized == false {
+                controller.window?.miniaturize(nil)
+            }
+        }
+        bringWindowGroupToFront(key)
+    }
+
+    /// 指定グループのウインドウをまとめて Dock へしまう。
+    func miniaturizeWindowGroup(_ key: WorkspaceWindowGroupKey) {
+        let members = windows(in: key)
+        for controller in members where controller.window?.isMiniaturized == false {
+            controller.window?.miniaturize(nil)
+        }
+        windowsPanel?.refreshIfVisible()
+    }
+
+    /// 指定グループの全ウインドウを、いま開いている仮想デスクトップ（操作スペース）へまとめて移動する。
+    ///
+    /// AppKit 標準の `.moveToActiveSpace` を一時的に付与して前面化したあと元へ戻すことで、
+    /// 非公開 API を使わずにグループごと現在の仮想デスクトップへ移動・定着させられる。
+    func moveWindowGroupToActiveSpace(
+        _ key: WorkspaceWindowGroupKey,
+        tileAfterMove: Bool = false
+    ) {
+        let members = windows(in: key)
+        guard !members.isEmpty else { return }
+        var toSettle: [(NSWindow, NSWindow.CollectionBehavior)] = []
+        for controller in members {
+            guard let window = controller.window else { continue }
+            let original = window.collectionBehavior
+            // `.canJoinAllSpaces` と `.moveToActiveSpace` は同時指定できないため必ず先に外す。
+            var moving = original
+            moving.remove(.canJoinAllSpaces)
+            moving.insert(.moveToActiveSpace)
+            window.collectionBehavior = moving
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.orderFrontRegardless()
+            var settled = original
+            settled.remove(.moveToActiveSpace)
+            settled.remove(.canJoinAllSpaces)
+            toSettle.append((window, settled))
+        }
+        members.last?.show()
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+            for (window, settled) in toSettle {
+                window.collectionBehavior = settled
+            }
+            if tileAfterMove {
+                self?.tileWindowGroup(key)
+            }
+            self?.windowsPanel?.refreshIfVisible()
+            self?.edgeTabs.refreshWindowsOverview()
+        }
+    }
+
+    /// 指定グループの全ウインドウが「すべての仮想デスクトップに表示（常駐）」になっているか。
+    func isWindowGroupOnAllSpaces(_ key: WorkspaceWindowGroupKey) -> Bool {
+        let members = windows(in: key)
+        guard !members.isEmpty else { return false }
+        return members.allSatisfy {
+            $0.window?.collectionBehavior.contains(.canJoinAllSpaces) == true
+        }
+    }
+
+    /// 指定グループの全ウインドウを「すべての仮想デスクトップに表示」するか、現在のデスクトップへ固定するか切り替える。
+    func toggleWindowGroupAllSpaces(_ key: WorkspaceWindowGroupKey) {
+        let members = windows(in: key)
+        guard !members.isEmpty else { return }
+        let enableAllSpaces = !isWindowGroupOnAllSpaces(key)
+        for controller in members {
+            guard let window = controller.window else { continue }
+            var behavior = window.collectionBehavior
+            behavior.remove(.moveToActiveSpace)
+            if enableAllSpaces {
+                behavior.insert(.canJoinAllSpaces)
+            } else {
+                behavior.remove(.canJoinAllSpaces)
+            }
+            window.collectionBehavior = behavior
+        }
+        windowsPanel?.refreshIfVisible()
+    }
+
+    /// 指定グループのウインドウを重ならないように画面へタイル整列する。
+    func tileWindowGroup(_ key: WorkspaceWindowGroupKey) {
+        let members = windows(in: key)
+        guard !members.isEmpty else { return }
+        // タブ結合されている窓は整列前に別ウインドウへほどく。
+        splitWindowGroupTabs(key)
+        let screen = (members.first?.window?.screen ?? frontmostWindow?.window?.screen ?? NSScreen.main)
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frames = WorkspaceWindowTileLayout.frames(count: members.count, in: visibleFrame)
+        for (controller, rect) in zip(members, frames) {
+            guard let window = controller.window else { continue }
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.setFrame(rect, display: true, animate: true)
+            window.orderFrontRegardless()
+        }
+        members.first?.show()
+        windowsPanel?.refreshIfVisible()
+        edgeTabs.refreshWindowsOverview()
+    }
+
+    /// 指定グループの複数ウインドウを macOS 標準の 1 枚のタブ付きウインドウへ結合する。
+    func mergeWindowGroupIntoTabs(_ key: WorkspaceWindowGroupKey) {
+        let members = windows(in: key)
+        guard members.count >= 2 else { return }
+        // すでに前面に近い窓をホストにする。
+        let front = lastKeyWorkspaceWindow ?? NSApp.keyWindow
+        let hostController = members.first { $0.window === front } ?? members[0]
+        guard let hostWindow = hostController.window else { return }
+        if hostWindow.isMiniaturized { hostWindow.deminiaturize(nil) }
+
+        for otherController in members where otherController !== hostController {
+            guard let otherWindow = otherController.window else { continue }
+            if otherWindow.isMiniaturized { otherWindow.deminiaturize(nil) }
+            let alreadyTabbed = hostWindow.tabbedWindows?.contains(where: { $0 === otherWindow }) == true
+            if !alreadyTabbed {
+                hostWindow.addTabbedWindow(otherWindow, ordered: .above)
+            }
+        }
+        if hostWindow.tabGroup?.isTabBarVisible == false {
+            hostWindow.toggleTabBar(nil)
+        }
+        hostController.show()
+        windowsPanel?.refreshIfVisible()
+        edgeTabs.refreshWindowsOverview()
+    }
+
+    /// 指定グループ内でタブ結合されているウインドウをそれぞれ独立ウインドウへ分離する。
+    func splitWindowGroupTabs(_ key: WorkspaceWindowGroupKey) {
+        let members = windows(in: key)
+        var seenHosts: Set<ObjectIdentifier> = []
+        for controller in members {
+            guard let window = controller.window,
+                  let tabGroup = window.tabGroup,
+                  tabGroup.windows.count > 1 else { continue }
+            let groupID = ObjectIdentifier(tabGroup)
+            if seenHosts.insert(groupID).inserted {
+                // 先頭タブはその場に残し、2 枚目以降を分離する。
+                continue
+            }
+            window.moveTabToNewWindow(nil)
+        }
+        windowsPanel?.refreshIfVisible()
+        edgeTabs.refreshWindowsOverview()
+    }
+
+    private func promptWindowGroup(for controller: WorkspaceWindowController) {
+        let alert = NSAlert()
+        alert.messageText = "ウインドウグループを設定"
+        alert.informativeText = "同じグループ名を付けたウインドウ同士を一覧でまとめ、一括で前面表示・整列・タブ結合できます。"
+        alert.addButton(withTitle: "設定")
+        alert.addButton(withTitle: "キャンセル")
+
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "例：査読、個人開発、設計"
+        field.stringValue = controller.windowGroupName ?? ""
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        let apply: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            controller.setWindowGroupName(field.stringValue)
+        }
+        if let window = controller.window, window.isVisible {
+            alert.beginSheetModal(for: window, completionHandler: apply)
+        } else {
+            apply(alert.runModal())
+        }
+    }
+
+    private func buildWindowGroupAssignmentMenu(for controller: WorkspaceWindowController) -> NSMenu {
+        let submenu = NSMenu(title: "このウインドウのグループ")
+        let existing = existingNamedWindowGroups()
+        for name in existing {
+            let item = NSMenuItem(
+                title: name,
+                action: #selector(assignWindowGroupFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = WindowGroupAssignmentTarget(controller: controller, groupName: name)
+            item.state = controller.windowGroupName == name ? .on : .off
+            submenu.addItem(item)
+        }
+        if !existing.isEmpty {
+            submenu.addItem(.separator())
+        }
+        let create = NSMenuItem(
+            title: "新しいグループ名を設定…",
+            action: #selector(promptWindowGroupFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        create.target = self
+        create.representedObject = WindowGroupAssignmentTarget(controller: controller, groupName: nil)
+        submenu.addItem(create)
+
+        if controller.windowGroupName != nil {
+            let clear = NSMenuItem(
+                title: "グループから外す",
+                action: #selector(assignWindowGroupFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            clear.target = self
+            clear.representedObject = WindowGroupAssignmentTarget(controller: controller, groupName: nil)
+            submenu.addItem(clear)
+        }
+        return submenu
+    }
+
+    private func windowGroupMenuItems(for controller: WorkspaceWindowController) -> [NSMenuItem] {
+        var items: [NSMenuItem] = []
+
+        let groupItem = NSMenuItem(title: "ウインドウのグループ", action: nil, keyEquivalent: "")
+        groupItem.submenu = buildWindowGroupAssignmentMenu(for: controller)
+        items.append(groupItem)
+
+        let key = controller.windowGroupKey
+        let peerCount = windows(in: key).count
+        if peerCount >= 2 {
+            let groupOpsTitle = "「\(key.shortTitle)」(\(peerCount)枚) を操作"
+            let opsMenu = NSMenu(title: groupOpsTitle)
+            func addOp(_ title: String, _ selector: Selector) {
+                let entry = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = WindowGroupActionTarget(key: key)
+                opsMenu.addItem(entry)
+            }
+            addOp("すべて前面に出す", #selector(bringWindowGroupFromMenu(_:)))
+            addOp("このグループだけ残して他をしまう", #selector(focusOnlyWindowGroupFromMenu(_:)))
+            opsMenu.addItem(.separator())
+            addOp("今の仮想デスクトップへまとめて移動", #selector(moveWindowGroupToActiveSpaceFromMenu(_:)))
+            addOp("今の仮想デスクトップへ移動して整列", #selector(moveAndTileWindowGroupToActiveSpaceFromMenu(_:)))
+            let allSpaces = NSMenuItem(
+                title: "すべての仮想デスクトップに表示",
+                action: #selector(toggleWindowGroupAllSpacesFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            allSpaces.target = self
+            allSpaces.representedObject = WindowGroupActionTarget(key: key)
+            allSpaces.state = isWindowGroupOnAllSpaces(key) ? .on : .off
+            opsMenu.addItem(allSpaces)
+            opsMenu.addItem(.separator())
+            addOp("並べて整列（タイル配置）", #selector(tileWindowGroupFromMenu(_:)))
+            addOp("タブで 1 枚に結合", #selector(mergeWindowGroupTabsFromMenu(_:)))
+            addOp("タブを別ウインドウに分離", #selector(splitWindowGroupTabsFromMenu(_:)))
+            opsMenu.addItem(.separator())
+            addOp("まとめてしまう", #selector(miniaturizeWindowGroupFromMenu(_:)))
+
+            let opsItem = NSMenuItem(title: groupOpsTitle, action: nil, keyEquivalent: "")
+            opsItem.submenu = opsMenu
+            items.append(opsItem)
+        }
+        return items
+    }
+
+    private func windowRowContextMenu(for id: ObjectIdentifier) -> NSMenu? {
+        guard let controller = windows.first(where: { ObjectIdentifier($0) == id }) else { return nil }
+        let menu = NSMenu(title: "ウインドウ操作")
+
+        let groupSub = NSMenuItem(title: "ウインドウのグループ", action: nil, keyEquivalent: "")
+        groupSub.submenu = buildWindowGroupAssignmentMenu(for: controller)
+        menu.addItem(groupSub)
+
+        let tintMenu = NSMenu(title: "ウインドウの色")
+        let none = NSMenuItem(title: "色なし（自動継承）", action: #selector(assignWindowTintFromMenu(_:)), keyEquivalent: "")
+        none.target = self
+        none.representedObject = WindowTintAssignmentTarget(controller: controller, tint: nil)
+        none.state = controller.manualTint == nil ? .on : .off
+        tintMenu.addItem(none)
+        tintMenu.addItem(.separator())
+        for tint in WorkspaceWindowTint.allCases {
+            let entry = NSMenuItem(title: tint.title, action: #selector(assignWindowTintFromMenu(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = WindowTintAssignmentTarget(controller: controller, tint: tint)
+            entry.image = WorkspaceWindowTintPalette.swatch(for: tint)
+            entry.state = controller.manualTint == tint ? .on : .off
+            tintMenu.addItem(entry)
+        }
+        let tintSub = NSMenuItem(title: "ウインドウの色", action: nil, keyEquivalent: "")
+        tintSub.submenu = tintMenu
+        menu.addItem(tintSub)
+
+        if (controller.window?.tabbedWindows?.count ?? 0) > 1 {
+            menu.addItem(.separator())
+            let detach = NSMenuItem(title: "タブを別ウインドウに分離", action: #selector(detachWindowTabFromMenu(_:)), keyEquivalent: "")
+            detach.target = self
+            detach.representedObject = WindowGroupAssignmentTarget(controller: controller, groupName: nil)
+            menu.addItem(detach)
+        }
+        return menu
+    }
+
+    private func refreshWindowGroupMenu() {
+        guard let windowMenu = NSApp.mainMenu?
+            .items.compactMap(\.submenu).first(where: { $0.title == "ウインドウ" }),
+              let groupMenuItem = windowMenu.items.first(where: { $0.title == "このウインドウのグループ" }),
+              let target = frontmostWindow ?? windows.first else { return }
+        groupMenuItem.submenu = buildWindowGroupAssignmentMenu(for: target)
+    }
+
+    @objc private func assignWindowGroupFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupAssignmentTarget,
+              let controller = target.controller ?? frontmostWindow else { return }
+        controller.setWindowGroupName(target.groupName)
+    }
+
+    @objc private func assignWindowTintFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowTintAssignmentTarget,
+              let controller = target.controller ?? frontmostWindow else { return }
+        controller.setTint(target.tint)
+    }
+
+    @objc private func promptWindowGroupFromMenu(_ sender: NSMenuItem) {
+        let controller = (sender.representedObject as? WindowGroupAssignmentTarget)?.controller
+            ?? frontmostWindow
+        guard let controller else { return }
+        promptWindowGroup(for: controller)
+    }
+
+    @objc private func detachWindowTabFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupAssignmentTarget,
+              let window = target.controller?.window else { return }
+        window.moveTabToNewWindow(nil)
+        windowsPanel?.refreshIfVisible()
+    }
+
+    @objc private func bringWindowGroupFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        bringWindowGroupToFront(target.key)
+    }
+
+    @objc private func focusOnlyWindowGroupFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        focusOnlyWindowGroup(target.key)
+    }
+
+    @objc private func moveWindowGroupToActiveSpaceFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        moveWindowGroupToActiveSpace(target.key, tileAfterMove: false)
+    }
+
+    @objc private func moveAndTileWindowGroupToActiveSpaceFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        moveWindowGroupToActiveSpace(target.key, tileAfterMove: true)
+    }
+
+    @objc private func toggleWindowGroupAllSpacesFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        toggleWindowGroupAllSpaces(target.key)
+    }
+
+    @objc private func tileWindowGroupFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        tileWindowGroup(target.key)
+    }
+
+    @objc private func mergeWindowGroupTabsFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        mergeWindowGroupIntoTabs(target.key)
+    }
+
+    @objc private func splitWindowGroupTabsFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        splitWindowGroupTabs(target.key)
+    }
+
+    @objc private func miniaturizeWindowGroupFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowGroupActionTarget else { return }
+        miniaturizeWindowGroup(target.key)
+    }
+
+    @objc func bringFrontWindowGroupToFront() {
+        guard let target = frontmostWindow else { return }
+        bringWindowGroupToFront(target.windowGroupKey)
+    }
+
+    @objc func moveFrontWindowGroupToActiveSpace() {
+        guard let target = frontmostWindow else { return }
+        moveWindowGroupToActiveSpace(target.windowGroupKey, tileAfterMove: false)
+    }
+
+    @objc func toggleFrontWindowGroupAllSpaces() {
+        guard let target = frontmostWindow else { return }
+        toggleWindowGroupAllSpaces(target.windowGroupKey)
+    }
+
+    @objc func tileFrontWindowGroup() {
+        guard let target = frontmostWindow else { return }
+        tileWindowGroup(target.windowGroupKey)
+    }
+
+    @objc func mergeFrontWindowGroupIntoTabs() {
+        guard let target = frontmostWindow else { return }
+        mergeWindowGroupIntoTabs(target.windowGroupKey)
+    }
+
+    @objc func miniaturizeFrontWindowGroup() {
+        guard let target = frontmostWindow else { return }
+        miniaturizeWindowGroup(target.windowGroupKey)
+    }
+
     /// 覗き方を選ぶ。縮小はここで許可を確かめる——覗いた拍子に許可を訊かれる
     /// のは唐突なので、選んだ時点で1度だけ。
     @objc func setWindowPeek(_ sender: NSMenuItem) {
@@ -790,6 +1336,10 @@ final class WorkspaceAppCoordinator {
                     .filter(\.isRunning).count,
                 isFrontmost: controller.window === front,
                 tint: controller.tint,
+                groupName: controller.windowGroupName,
+                isMiniaturized: controller.window?.isMiniaturized == true,
+                isTabbed: (controller.window?.tabbedWindows?.count ?? 0) > 1,
+                isOnActiveSpace: controller.window?.isOnActiveSpace ?? true,
                 windowFrame: frame,
                 screenFrame: screen?.visibleFrame ?? .zero,
                 screenName: Self.screenName(for: screen),
@@ -1189,6 +1739,27 @@ final class WorkspaceAppCoordinator {
         )
         terminalSize.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(terminalSize)
+        let fontLarger = NSMenuItem(
+            title: "Terminalの文字を大きく",
+            action: #selector(WorkspaceAppCoordinator.increaseTerminalFontSize),
+            keyEquivalent: "+"
+        )
+        fontLarger.target = coordinator
+        viewMenu.addItem(fontLarger)
+        let fontSmaller = NSMenuItem(
+            title: "Terminalの文字を小さく",
+            action: #selector(WorkspaceAppCoordinator.decreaseTerminalFontSize),
+            keyEquivalent: "-"
+        )
+        fontSmaller.target = coordinator
+        viewMenu.addItem(fontSmaller)
+        let fontReset = NSMenuItem(
+            title: "Terminalの文字を標準サイズに戻す",
+            action: #selector(WorkspaceAppCoordinator.resetTerminalFontSize),
+            keyEquivalent: "0"
+        )
+        fontReset.target = coordinator
+        viewMenu.addItem(fontReset)
         // タブが増えるほど、狙って押すより回したほうが速い。
         //
         // ⌃Tabではなく⌘⌥矢印にしてある。⌃Tabはターミナルが自分宛ての入力と
@@ -1385,6 +1956,66 @@ final class WorkspaceAppCoordinator {
         let windowMenu = NSMenu(title: "ウインドウ")
         windowMenu.addItem(NSMenuItem(title: "しまう", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
         windowMenu.addItem(NSMenuItem(title: "閉じる", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenu.addItem(.separator())
+        let windowGroupItem = NSMenuItem(title: "このウインドウのグループ", action: nil, keyEquivalent: "")
+        let initialGroupMenu = NSMenu(title: "このウインドウのグループ")
+        let createGroupEntry = NSMenuItem(
+            title: "新しいグループ名を設定…",
+            action: #selector(WorkspaceAppCoordinator.promptWindowGroupFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        createGroupEntry.target = coordinator
+        initialGroupMenu.addItem(createGroupEntry)
+        windowGroupItem.submenu = initialGroupMenu
+        windowMenu.addItem(windowGroupItem)
+
+        let bringGroup = NSMenuItem(
+            title: "同じグループのウインドウを前面に集める",
+            action: #selector(WorkspaceAppCoordinator.bringFrontWindowGroupToFront),
+            keyEquivalent: ""
+        )
+        bringGroup.target = coordinator
+        windowMenu.addItem(bringGroup)
+        let moveGroupSpace = NSMenuItem(
+            title: "同じグループのウインドウを今の仮想デスクトップへ移動",
+            action: #selector(WorkspaceAppCoordinator.moveFrontWindowGroupToActiveSpace),
+            keyEquivalent: ""
+        )
+        moveGroupSpace.target = coordinator
+        windowMenu.addItem(moveGroupSpace)
+        let allSpacesGroup = NSMenuItem(
+            title: "同じグループのウインドウを全仮想デスクトップに表示",
+            action: #selector(WorkspaceAppCoordinator.toggleFrontWindowGroupAllSpaces),
+            keyEquivalent: ""
+        )
+        allSpacesGroup.target = coordinator
+        windowMenu.addItem(allSpacesGroup)
+        let tileGroup = NSMenuItem(
+            title: "同じグループのウインドウを並べて整列",
+            action: #selector(WorkspaceAppCoordinator.tileFrontWindowGroup),
+            keyEquivalent: ""
+        )
+        tileGroup.target = coordinator
+        windowMenu.addItem(tileGroup)
+        let mergeGroupTabs = NSMenuItem(
+            title: "同じグループのウインドウをタブに結合",
+            action: #selector(WorkspaceAppCoordinator.mergeFrontWindowGroupIntoTabs),
+            keyEquivalent: ""
+        )
+        mergeGroupTabs.target = coordinator
+        windowMenu.addItem(mergeGroupTabs)
+        let miniaturizeGroup = NSMenuItem(
+            title: "同じグループのウインドウをしまう",
+            action: #selector(WorkspaceAppCoordinator.miniaturizeFrontWindowGroup),
+            keyEquivalent: ""
+        )
+        miniaturizeGroup.target = coordinator
+        windowMenu.addItem(miniaturizeGroup)
+
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(NSMenuItem(title: "すべてのウインドウをタブに結合", action: #selector(NSWindow.mergeAllWindows(_:)), keyEquivalent: ""))
+        windowMenu.addItem(NSMenuItem(title: "タブを新しいウインドウに移動", action: #selector(NSWindow.moveTabToNewWindow(_:)), keyEquivalent: ""))
+        windowMenu.addItem(NSMenuItem(title: "タブバーを表示／隠す", action: #selector(NSWindow.toggleTabBar(_:)), keyEquivalent: ""))
         windowMenu.addItem(.separator())
         windowMenu.addItem(NSMenuItem(title: "すべてを手前に移動", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: ""))
         let windowList = NSMenuItem(

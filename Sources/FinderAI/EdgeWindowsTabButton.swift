@@ -43,7 +43,6 @@ final class EdgeWindowsTabButton: NSView {
         self.edge = edge
         super.init(frame: .zero)
         wantsLayer = true
-        appearance = NSAppearance(named: .darkAqua)
 
         countLabel.font = .monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
         countLabel.textColor = IntegratedPanelTheme.secondaryText
