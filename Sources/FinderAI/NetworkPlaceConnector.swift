@@ -391,7 +391,7 @@ final class NetworkPlaceConnector {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
-        let output = Pipe()
+        let output = Pipe.forChildOutput()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice

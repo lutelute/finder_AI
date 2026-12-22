@@ -348,6 +348,7 @@ FinderAI ──書く──▶ state.json ──読む──▶ finderai-mcp ◀
 - directory listingと再帰検索はdetached taskで、古い要求はcancelします。再帰検索結果は現在URL、検索範囲、queryがすべて一致する場合だけ採用します。
 - SwiftTermのPTY読み取りはライブラリ内部queueを使用します。
 - Coreの値型は`Sendable`です。
+- 子プロセスの出力は、素の`Pipe()`ではなく`Pipe.forChildOutput()`で受けます。端末は`forkpty`で開き、その時に開いている記述子をそのまま受け継ぐので、`Pipe()`を作ってから`Process.run()`が書き口を閉じるまで（実測で約1ms）に端末が開くと、書き口がその端末にも残り、閉じるまで読み切れません。`finderai-mcp`は端末を開かないので素の`Pipe()`のままです。
 
 ### listingのcancelが効く形
 

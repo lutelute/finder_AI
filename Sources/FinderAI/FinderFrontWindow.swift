@@ -1,3 +1,4 @@
+import FinderAICore
 import Foundation
 
 /// Asks the real Finder where its front window is, over Apple events.
@@ -26,8 +27,8 @@ enum FinderFrontWindow {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
             process.arguments = ["-e", script]
-            let stdout = Pipe()
-            let stderr = Pipe()
+            let stdout = Pipe.forChildOutput()
+            let stderr = Pipe.forChildOutput()
             process.standardOutput = stdout
             process.standardError = stderr
             do {

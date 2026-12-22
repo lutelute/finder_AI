@@ -329,8 +329,8 @@ struct ProcessTmuxController: TmuxControlling {
             let process = Process()
             process.executableURL = executableURL
             process.arguments = arguments
-            let stdout = Pipe()
-            let stderr = Pipe()
+            let stdout = Pipe.forChildOutput()
+            let stderr = Pipe.forChildOutput()
             process.standardOutput = stdout
             process.standardError = stderr
             do {
