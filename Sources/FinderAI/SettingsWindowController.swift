@@ -31,6 +31,14 @@ final class SettingsWindowController: NSWindowController {
     private let loggingCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let loggingCaption = NSTextField(wrappingLabelWithString: "")
 
+    private let liveStateCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let liveStateCaption = NSTextField(wrappingLabelWithString: "")
+    private let sessionControlCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let sessionControlCaption = NSTextField(wrappingLabelWithString: "")
+    private let registrationCaption = NSTextField(wrappingLabelWithString: "")
+    /// 「AIとの連携」のどちらかを変えたとき。写しを書き直すためのフック。
+    var onAIAccessChanged: (() -> Void)?
+
     private let edgeTabsCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let edgeTabsCaption = NSTextField(wrappingLabelWithString: "")
     private let edgeTabsSideControl = NSSegmentedControl(
@@ -140,6 +148,10 @@ final class SettingsWindowController: NSWindowController {
             ? "FinderAIが落ちたり終了しても、以降に開始したセッションはtmux内で生き続け、同じフォルダから再接続できます。"
             : "tmuxが見つかりません。Homebrewなら `brew install tmux` で導入すると有効にできます。"
         loggingCheckbox.state = preferences.sessionLogging ? .on : .off
+        liveStateCheckbox.state = preferences.publishesLiveState ? .on : .off
+        sessionControlCheckbox.state = preferences.allowsSessionControl ? .on : .off
+        // 写しが無ければ、AIはどのセッションに送ればよいかを知りようがない。
+        sessionControlCheckbox.isEnabled = preferences.publishesLiveState && tmuxAvailable
         let strength = preferences.windowTintStrength
         tintStrengthSlider.doubleValue = strength
         tintStrengthValueLabel.stringValue = "\(Int((strength * 100).rounded()))%"
@@ -242,7 +254,22 @@ final class SettingsWindowController: NSWindowController {
         newWindowPathLabel.lineBreakMode = .byTruncatingMiddle
         newWindowPathLabel.preferredMaxLayoutWidth = 400
 
+        liveStateCheckbox.title = "開いている窓をAIに知らせる"
+        liveStateCheckbox.target = self
+        liveStateCheckbox.action = #selector(toggleLiveState)
+        liveStateCaption.stringValue = "窓のフォルダ、選択中の項目、セッションの対応を、このMacのあなただけが読めるファイルに書き出します。登録したAIが「この窓」「選んでいるファイル」を読み取れるようになります。"
+
+        sessionControlCheckbox.title = "AIにセッションの画面を読ませ、指示を送らせる"
+        sessionControlCheckbox.target = self
+        sessionControlCheckbox.action = #selector(toggleSessionControl)
+        sessionControlCaption.stringValue = "tmuxで動いているセッションが対象です。シェルに届いた指示はそのまま実行され、読んだ画面の中身はそのAIの提供元へ渡ります。許可や質問の画面、書きかけの入力欄には送りません。"
+
+        registrationCaption.stringValue = "使うには、AIのほうに一度だけ登録します。コピーしたコマンドをTerminalで実行してください。"
+
         [
+            liveStateCaption,
+            sessionControlCaption,
+            registrationCaption,
             terminalEdgeCaption,
             persistCaption,
             loggingCaption,
@@ -277,6 +304,26 @@ final class SettingsWindowController: NSWindowController {
         edgeTabsSeparator.boxType = .separator
         let windowSeparator = NSBox()
         windowSeparator.boxType = .separator
+
+        let aiSeparator = NSBox()
+        aiSeparator.boxType = .separator
+        let aiTitle = NSTextField(labelWithString: "AIとの連携")
+        aiTitle.font = .boldSystemFont(ofSize: 13)
+        let registrationRow = NSStackView(views: [
+            NSButton(
+                title: "Claude用のコマンドをコピー",
+                target: self,
+                action: #selector(copyClaudeRegistration)
+            ),
+            NSButton(
+                title: "Codex用のコマンドをコピー",
+                target: self,
+                action: #selector(copyCodexRegistration)
+            )
+        ])
+        registrationRow.orientation = .horizontal
+        registrationRow.spacing = 8
+        registrationRow.arrangedSubviews.forEach { ($0 as? NSButton)?.controlSize = .small }
 
         let windowTitle = NSTextField(labelWithString: "ウインドウ")
         windowTitle.font = .boldSystemFont(ofSize: 13)
@@ -344,6 +391,11 @@ final class SettingsWindowController: NSWindowController {
             placementRow, indented(terminalEdgeCaption),
             persistCheckbox, indented(persistCaption),
             loggingCheckbox, indented(loggingCaption), indented(openLogs),
+            aiSeparator,
+            aiTitle,
+            liveStateCheckbox, indented(liveStateCaption),
+            sessionControlCheckbox, indented(sessionControlCaption),
+            registrationCaption, registrationRow,
             windowSeparator,
             windowTitle,
             tintStrengthRow,
@@ -372,6 +424,9 @@ final class SettingsWindowController: NSWindowController {
         stack.setCustomSpacing(16, after: indentedViews[terminalEdgeCaption] ?? terminalEdgeCaption)
         stack.setCustomSpacing(16, after: indentedViews[persistCaption] ?? persistCaption)
         stack.setCustomSpacing(16, after: indentedViews[openLogs] ?? openLogs)
+        stack.setCustomSpacing(14, after: aiTitle)
+        stack.setCustomSpacing(16, after: indentedViews[liveStateCaption] ?? liveStateCaption)
+        stack.setCustomSpacing(16, after: indentedViews[sessionControlCaption] ?? sessionControlCaption)
         stack.setCustomSpacing(14, after: edgeTabsTitle)
         stack.setCustomSpacing(16, after: indentedViews[edgeTabsCaption] ?? edgeTabsCaption)
         stack.setCustomSpacing(14, after: indentedViews[edgeTabsMapCaption] ?? edgeTabsMapCaption)
@@ -549,6 +604,41 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func toggleLogging() {
         preferences.sessionLogging = loggingCheckbox.state == .on
+    }
+
+    @objc private func toggleLiveState() {
+        preferences.publishesLiveState = liveStateCheckbox.state == .on
+        refresh()
+        onAIAccessChanged?()
+    }
+
+    @objc private func toggleSessionControl() {
+        preferences.allowsSessionControl = sessionControlCheckbox.state == .on
+        onAIAccessChanged?()
+    }
+
+    /// AIに登録するコマンド。サーバーはこのアプリの中にある。
+    static func registrationCommand(
+        for kind: TerminalSessionKind,
+        bundleURL: URL = Bundle.main.bundleURL
+    ) -> String? {
+        let server = ShellQuoting.quoted(
+            bundleURL.appendingPathComponent("Contents/MacOS/finderai-mcp").path
+        )
+        switch kind {
+        case .claude: return "claude mcp add --scope user finderai -- \(server)"
+        case .codex: return "codex mcp add finderai -- \(server)"
+        case .shell, .agy, .ssh: return nil
+        }
+    }
+
+    @objc private func copyClaudeRegistration() { copyRegistration(for: .claude) }
+    @objc private func copyCodexRegistration() { copyRegistration(for: .codex) }
+
+    private func copyRegistration(for kind: TerminalSessionKind) {
+        guard let command = Self.registrationCommand(for: kind) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
     }
 
     @objc private func openLogFolder() {

@@ -30,6 +30,7 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$MODULE_CACHE"
 
 mkdir -p "$MODULE_CACHE" "$ROOT/dist"
 swift build --disable-sandbox -c release --product FinderAI
+swift build --disable-sandbox -c release --product finderai-mcp
 BIN_DIR=$(swift build --disable-sandbox -c release --show-bin-path)
 
 case "$DIST_APP" in
@@ -42,6 +43,7 @@ esac
 
 mkdir -p "$MACOS" "$RESOURCES"
 install -m 755 "$BIN_DIR/FinderAI" "$MACOS/FinderAI"
+install -m 755 "$BIN_DIR/finderai-mcp" "$MACOS/finderai-mcp"
 install -m 644 "$ROOT/Resources/Workspace-Info.plist" "$CONTENTS/Info.plist"
 GIT_COMMIT=$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 /usr/libexec/PlistBuddy -c "Set :FinderAIGitCommit $GIT_COMMIT" "$CONTENTS/Info.plist"
@@ -149,6 +151,9 @@ sign --preserve-metadata=entitlements "$SPARKLE_VERSION/XPCServices/Downloader.x
 sign "$SPARKLE_VERSION/Autoupdate"
 sign "$SPARKLE_VERSION/Updater.app"
 sign "$FRAMEWORKS/Sparkle.framework"
+# Signed on its own, without the app's Apple-events entitlement: AI tools launch
+# this helper directly and it only reads a file and talks to tmux.
+sign --identifier com.shigenoburyuto.finderai.mcp "$MACOS/finderai-mcp"
 # The app itself carries the automation entitlement: hardened runtime blocks
 # Apple events otherwise, and 「Finderの現在地を開く」 asks Finder over them.
 sign --entitlements "$ROOT/Resources/FinderAI.entitlements" "$APP"

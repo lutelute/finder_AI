@@ -22,6 +22,12 @@ final class WorkspaceAppCoordinator {
         return controller
     }()
     private var settingsWindow: SettingsWindowController?
+    /// 開いている窓の写しをAIのために書き出す。アプリ全体で1つ。
+    private lazy var liveState = LiveStatePublisher { [weak self] in
+        guard let self, self.preferences.publishesLiveState else { return nil }
+        return self.makeLiveState()
+    }
+    private var liveStateObservers: [any NSObjectProtocol] = []
     /// 画面の縁のタブ。ウインドウに属さないので、セッション同様アプリ全体で1つ。
     private lazy var edgeTabs: EdgeTabsController = {
         let controller = EdgeTabsController(
@@ -185,6 +191,7 @@ final class WorkspaceAppCoordinator {
             MainActor.assumeIsolated { self?.captureSnapshot() }
         }
         captureSnapshot()
+        observeForLiveState()
 
         Task.detached(priority: .utility) {
             SessionLogStore.pruneLogs()
@@ -229,10 +236,13 @@ final class WorkspaceAppCoordinator {
             guard let self, let controller else { return }
             self.windows.removeAll { $0 === controller }
             self.captureSnapshot()
+            self.liveState.setNeedsUpdate()
             self.windowsPanel?.refreshIfVisible()
             self.edgeTabs.refreshWindowsOverview()
         }
+        controller.onSelectionChanged = { [weak self] in self?.liveState.setNeedsUpdate() }
         controller.onDirectoryChanged = { [weak self] in
+            self?.liveState.setNeedsUpdate()
             self?.captureSnapshot()
             self?.refreshWindowTitles()
             self?.windowsPanel?.refreshIfVisible()
@@ -433,6 +443,47 @@ final class WorkspaceAppCoordinator {
     /// 免れる。
     func finalizeTermination() {
         restorationStore.markCleanShutdown()
+        liveState.stop()
+    }
+
+    // MARK: - AIへ見せる写し
+
+    private func observeForLiveState() {
+        let names: [Notification.Name] = [
+            .terminalSessionsDidChange,
+            .terminalActiveSessionDidChange,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification
+        ]
+        liveStateObservers = names.map { name in
+            NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.liveState.setNeedsUpdate() }
+            }
+        }
+        liveState.setNeedsUpdate()
+    }
+
+    private func makeLiveState() -> FinderAILiveState {
+        let front = frontmostWindow
+        return LiveStateBuilder.state(
+            windows: windows.map { controller in
+                LiveStateBuilder.Window(
+                    number: controller.serial,
+                    folder: controller.displayedDirectory,
+                    otherPaneFolder: controller.otherPaneDirectory,
+                    isFrontmost: controller === front,
+                    isMinimized: controller.window?.isMiniaturized == true,
+                    selection: controller.browser.selectedURLs,
+                    shownSession: controller.shownSession
+                )
+            },
+            sessionManager: sessionManager,
+            appVersion: WorkspaceBuildInfo.runningVersion,
+            allowsSessionControl: preferences.allowsSessionControl
+        )
     }
 
     /// New windows open on the key window's folder, which is nearly always what
@@ -482,6 +533,9 @@ final class WorkspaceAppCoordinator {
             // 色を付けた窓がその場で変わる。
             controller.onWindowTintStrengthChanged = { [weak self] in
                 self?.windows.forEach { $0.refreshTintStrength() }
+            }
+            controller.onAIAccessChanged = { [weak self] in
+                self?.liveState.setNeedsUpdate()
             }
             settingsWindow = controller
         }

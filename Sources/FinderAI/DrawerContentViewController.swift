@@ -79,6 +79,7 @@ final class DrawerContentViewController: NSViewController {
             NotificationCenter.default.post(name: .terminalActiveSessionDidChange, object: self)
         }
     }
+    var shownSession: (any ManagedTerminalSession)? { activeSession }
     /// 出ている中身を、使う人が自分で選んだか（開始ボタン・＋・タブ・巡回）。
     /// フォルダに着いて前へ出ただけのもの、復元で出ただけのものはfalse。
     /// フォルダ移動でShellが付いてくる（cdする）のはtrueのときだけ——たまたま
