@@ -10,7 +10,8 @@ let package = Package(
     products: [
         .library(name: "FinderAICore", targets: ["FinderAICore"]),
         .library(name: "FinderAIApp", targets: ["FinderAIApp"]),
-        .executable(name: "FinderAI", targets: ["FinderAI"])
+        .executable(name: "FinderAI", targets: ["FinderAI"]),
+        .executable(name: "finderai-mcp", targets: ["finderai-mcp"])
     ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.14.0"),
@@ -42,6 +43,26 @@ let package = Package(
             name: "FinderAI",
             dependencies: ["FinderAIApp"],
             path: "Sources/FinderAIMain"
+        ),
+        // AIが開いている窓を知り、紐づくtmuxへ指示を送るためのMCPサーバー。
+        // アプリに同梱し、ClaudeやCodexが子プロセスとして起こす。AppKitには
+        // 依存しない——起こされるたびに画面まわりを読み込ませないため。
+        .target(
+            name: "FinderAIBridge",
+            dependencies: ["FinderAICore"]
+        ),
+        .executableTarget(
+            name: "finderai-mcp",
+            dependencies: ["FinderAIBridge"],
+            path: "Sources/FinderAIMCPMain"
+        ),
+        .testTarget(
+            name: "FinderAIBridgeTests",
+            dependencies: [
+                "FinderAIBridge",
+                "FinderAICore",
+                .product(name: "Testing", package: "swift-testing")
+            ]
         ),
         .testTarget(
             name: "FinderAICoreTests",

@@ -41,6 +41,8 @@ struct WorkspaceBuildInfo: Equatable, Sendable {
         _ = runningIdentity
     }
 
+    static var runningVersion: String { runningIdentity.version }
+
     let identity: WorkspaceBuildIdentity
     let bundleURL: URL
     let installationState: InstallationState

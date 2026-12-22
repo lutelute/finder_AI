@@ -48,6 +48,8 @@ struct WorkspacePreferences {
         static let secondDirectory = "workspace.secondDirectory"
         static let persistentSessions = "workspace.persistentSessions"
         static let sessionLogging = "workspace.sessionLogging"
+        static let publishesLiveState = "workspace.publishesLiveState"
+        static let allowsSessionControl = "workspace.allowsSessionControl"
         static let edgeTabs = "workspace.edgeTabs"
         static let edgeTabsEnabled = "workspace.edgeTabsEnabled"
         static let edgeTabsEdge = "workspace.edgeTabsEdge"
@@ -281,6 +283,20 @@ struct WorkspacePreferences {
     var sessionLogging: Bool {
         get { defaults.bool(forKey: Key.sessionLogging) }
         nonmutating set { defaults.set(newValue, forKey: Key.sessionLogging) }
+    }
+
+    /// 開いている窓と選択中の項目を、AIが読める写しに書き出すか。既定はオン。
+    /// 中身はフォルダとファイルの名前だけで、このMacの本人にしか読めない。
+    var publishesLiveState: Bool {
+        get { defaults.object(forKey: Key.publishesLiveState) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Key.publishesLiveState) }
+    }
+
+    /// AIがセッションの画面を読み、指示を送ってよいか。既定はオフ：画面の中身は
+    /// 読んだAIの提供元へ渡り、シェルへ送れば実行される。
+    var allowsSessionControl: Bool {
+        get { defaults.bool(forKey: Key.allowsSessionControl) }
+        nonmutating set { defaults.set(newValue, forKey: Key.allowsSessionControl) }
     }
 
     // MARK: - View mode

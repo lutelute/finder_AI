@@ -41,6 +41,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// どのペインであれフォルダが変わったら呼ばれる。コーディネータが復元用
     /// スナップショットを撮り直すためのフックで、UIの追従とは独立。
     var onDirectoryChanged: (() -> Void)?
+    /// どちらかのペインで選んでいる項目が変わったかもしれないとき。
+    var onSelectionChanged: (() -> Void)?
     private let restoresFrame: Bool
 
     init(
@@ -158,6 +160,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             self.terminal.setDirectory(url)
             self.window?.representedURL = url
         }
+        pane.onSelectionChange = { [weak self] in self?.onSelectionChanged?() }
         pane.onToggleTerminal = { [weak self] in self?.toggleTerminal() }
         // サイドバーのサーバーは、この窓のTerminalでsshを開く。
         pane.onOpenServer = { [weak self] place in self?.terminal.startServerSession(place) }
@@ -449,6 +452,15 @@ extension WorkspaceWindowController: NSSplitViewDelegate {
     /// このウインドウが見せているフォルダ。ウインドウ同士の見分けと、同じ場所を
     /// 二重に開かないための照合に使う。
     var displayedDirectory: URL { activePane.currentDirectory }
+
+    /// 2ペインのときの、手を付けていないほうのフォルダ。
+    var otherPaneDirectory: URL? {
+        guard splitEnabled, let rightPane else { return nil }
+        return (activePane === leftPane ? rightPane : leftPane).currentDirectory
+    }
+
+    /// ドロワーに出ているセッション。
+    var shownSession: (any ManagedTerminalSession)? { terminal.shownSession }
 
     /// タイトルの出しかたはコーディネータが決める。同名フォルダを何枚も開いたとき、
     /// どれがどれか分からなくなるのを避けるため、重なったときだけ親フォルダを添える。

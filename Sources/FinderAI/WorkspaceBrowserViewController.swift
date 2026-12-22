@@ -716,6 +716,8 @@ private final class WorkspaceGalleryItem: NSCollectionViewItem {
 @MainActor
 final class WorkspaceBrowserViewController: NSViewController {
     var onDirectoryChange: ((URL) -> Void)?
+    /// 選んでいる項目が変わったかもしれないとき。同じ中身のまま呼ぶこともある。
+    var onSelectionChange: (() -> Void)?
     var onToggleTerminal: (() -> Void)?
     /// Fires when this pane takes focus, so the window can follow it.
     var onBecameActive: (() -> Void)?
@@ -3871,7 +3873,10 @@ final class WorkspaceBrowserViewController: NSViewController {
         statusLabel.stringValue = selectedCount > 0
             ? "\(prefix)\(displayedItems.count)項目\(truncation) — \(selectedCount)項目を選択\(warning)"
             : "\(prefix)\(displayedItems.count)項目\(truncation)\(warning)"
+        onSelectionChange?()
     }
+
+    var selectedURLs: [URL] { selectedItems.map(\.url) }
 
     private var selectedItems: [WorkspaceItem] {
         switch effectiveViewMode {
