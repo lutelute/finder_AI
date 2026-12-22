@@ -11,22 +11,23 @@ import Testing
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
 
+    // 答えは端末ではなくファイルに書かせる。すぐ終わる子の出力は、親の読み始めが
+    // 1秒ほど遅れるとmacOSが捨てるので、混んだCIでは届かないことがある。
+    let answer = root.appendingPathComponent("answer")
     let capture = PTYCapture()
     let process = LocalProcess(delegate: capture, dispatchQueue: capture.callbackQueue)
     let result = await withCheckedContinuation { continuation in
         capture.begin(continuation)
         capture.start(
             process,
-            executable: "/bin/pwd",
-            args: [],
-            environment: nil,
+            executable: "/bin/sh",
+            args: ["-c", "exec /bin/pwd > \"$ANSWER\""],
+            environment: ["ANSWER=\(answer.path)"],
             currentDirectory: directory.path
         )
     }
 
-    let output = String(decoding: result.data, as: UTF8.self)
-        .replacingOccurrences(of: "\r", with: "")
-        .dropLast()
+    let output = try String(contentsOf: answer, encoding: .utf8).dropLast()
     let canonicalDirectory = directory.path.withCString { pathPointer -> String in
         guard let resolved = realpath(pathPointer, nil) else { return directory.path }
         defer { free(resolved) }
@@ -67,10 +68,12 @@ import Testing
         stty size
         sleep 0.2
         printf 'CONTINUED_%s\\n' 'AFTER_IDLE_7C31'
-        exit 0
         """ + "\n"
-        let bytes = Array(script.utf8)
-        process.send(data: bytes[...])
+        // 最後の行が届いてから終わらせる。先に終わると、読み切れていない出力が消える。
+        capture.whenOutputContains("CONTINUED_AFTER_IDLE_7C31") {
+            process.send(data: Array("exit 0\n".utf8)[...])
+        }
+        process.send(data: Array(script.utf8)[...])
     }
 
     let output = String(decoding: result.data, as: UTF8.self)
@@ -90,14 +93,18 @@ private final class PTYCapture: @unchecked Sendable, LocalProcessDelegate {
     let callbackQueue = DispatchQueue(label: "com.shigenoburyuto.finderai.tests.pty")
     private let lock = NSLock()
     private var bytes: [UInt8] = []
-    private var exitCode: Int32?
-    private var didTerminate = false
     private var continuation: CheckedContinuation<Result, Never>?
+    private var awaited: (marker: Data, action: () -> Void)?
 
     func begin(_ continuation: CheckedContinuation<Result, Never>) {
         lock.withLock {
             self.continuation = continuation
         }
+    }
+
+    /// `marker`が出力に現れたら1度だけ呼ぶ。送る前に決めておくこと。
+    func whenOutputContains(_ marker: String, _ action: @escaping () -> Void) {
+        lock.withLock { awaited = (Data(marker.utf8), action) }
     }
 
     /// 必ず`callbackQueue`の上で起動する。SwiftTerm 1.14.0は、子の終了の見張りを
@@ -124,26 +131,22 @@ private final class PTYCapture: @unchecked Sendable, LocalProcessDelegate {
 
     func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         lock.withLock {
-            self.exitCode = exitCode
-            didTerminate = true
-            finishIfReady()
+            continuation?.resume(returning: Result(data: Data(bytes), exitCode: exitCode))
+            continuation = nil
         }
     }
 
     func dataReceived(slice: ArraySlice<UInt8>) {
-        lock.withLock {
+        let action: (() -> Void)? = lock.withLock {
             bytes.append(contentsOf: slice)
-            finishIfReady()
+            guard let awaited, Data(bytes).range(of: awaited.marker) != nil else { return nil }
+            self.awaited = nil
+            return awaited.action
         }
+        action?()
     }
 
     func getWindowSize() -> winsize {
         winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
-    }
-
-    private func finishIfReady() {
-        guard didTerminate, !bytes.isEmpty, let continuation else { return }
-        self.continuation = nil
-        continuation.resume(returning: Result(data: Data(bytes), exitCode: exitCode))
     }
 }
