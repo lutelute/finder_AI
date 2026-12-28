@@ -1273,7 +1273,7 @@ final class WorkspaceBrowserViewController: NSViewController {
     /// 最初の一覧が届く前に、フォルダの中身が変わった。
     private var needsReloadAfterListing = false
     /// 一覧の読み方。遅いフォルダを試験で作るために差し替えられるようにしてある。
-    var readDirectory: @Sendable (URL, Bool) throws -> [WorkspaceItem] = {
+    var readDirectory: @Sendable (URL, Bool) async throws -> [WorkspaceItem] = {
         try WorkspaceDirectoryListing.contents(of: $0, showHiddenFiles: $1)
     }
     private var cloudStatusTask: Task<Void, Never>?
@@ -4032,7 +4032,7 @@ final class WorkspaceBrowserViewController: NSViewController {
 
         listingTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let items = try readDirectory(directory, showHidden)
+                let items = try await readDirectory(directory, showHidden)
                 // グループの定義は一覧と同じ往復で読む。小さなローカルファイルなので、
                 // クラウドキーと違って一覧を待たせない。
                 let groups = Result { try WorkspaceItemGroups.load(from: directory) }

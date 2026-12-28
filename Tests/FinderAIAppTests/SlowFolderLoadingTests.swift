@@ -23,11 +23,15 @@ struct SlowFolderLoadingTests {
         func open() { lock.withLock { isOpen = true } }
         func close() { lock.withLock { isOpen = false } }
 
-        func read(_ url: URL, _ showHidden: Bool) throws -> [WorkspaceItem] {
+        /// スレッドを塞がずに待つ。眠って塞ぐと、同時に走っている端末の試験まで遅れる。
+        func read(_ url: URL, _ showHidden: Bool) async throws -> [WorkspaceItem] {
             if url.lastPathComponent == "slow" {
                 lock.withLock { count += 1 }
                 // 開け忘れても試験が固まらないよう、上限を付ける。
-                for _ in 0..<2000 where !lock.withLock({ isOpen }) { usleep(5_000) }
+                for _ in 0..<500 where !lock.withLock({ isOpen }) {
+                    // 本物の読み込みは途中で止められないので、キャンセルされても待ち続ける。
+                    await Task.detached { try? await Task.sleep(for: .milliseconds(20)) }.value
+                }
             }
             return try WorkspaceDirectoryListing.contents(of: url, showHiddenFiles: showHidden)
         }
@@ -58,7 +62,7 @@ struct SlowFolderLoadingTests {
         if !visits.isEmpty { preferences.visitLog = WorkspaceVisitLog(visits: visits) }
         let gate = Gate()
         let browser = WorkspaceBrowserViewController(initialDirectory: near, preferences: preferences)
-        browser.readDirectory = { try gate.read($0, $1) }
+        browser.readDirectory = { try await gate.read($0, $1) }
         browser.view.frame = NSRect(x: 0, y: 0, width: 960, height: 640)
         browser.view.layoutSubtreeIfNeeded()
         return Fixture(
