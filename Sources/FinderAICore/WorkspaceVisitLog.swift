@@ -26,6 +26,13 @@ public struct WorkspaceVisitLog: Equatable, Sendable {
     /// growing on its own. This bound keeps that from mattering.
     public static let capacity = 200
 
+    /// The newest folders that are kept however rarely they were opened.
+    ///
+    /// Ranking by count alone closed the log once it filled up with folders seen
+    /// twice or more: a folder opened for the first time was the 201st by count,
+    /// was dropped on the spot, and so could never become "recent" or a habit.
+    public static let recentReserve = 40
+
     public init() {}
 
     public init(visits: [Visit]) {
@@ -35,7 +42,10 @@ public struct WorkspaceVisitLog: Equatable, Sendable {
 
     public var all: [Visit] { Array(visits.values) }
 
-    public mutating func record(_ url: URL, now: Date) {
+    /// - Parameter missing: paths known not to exist any more. They stay in the log
+    ///   — an unmounted volume comes back — but give up their place first when room
+    ///   is needed.
+    public mutating func record(_ url: URL, now: Date, evictingFirst missing: Set<String> = []) {
         let path = url.standardizedFileURL.path
         if var existing = visits[path] {
             existing.count += 1
@@ -44,7 +54,7 @@ public struct WorkspaceVisitLog: Equatable, Sendable {
         } else {
             visits[path] = Visit(path: path, count: 1, lastVisited: now)
         }
-        pruneIfNeeded()
+        pruneIfNeeded(evictingFirst: missing)
     }
 
     public mutating func forget(_ url: URL) {
@@ -76,12 +86,43 @@ public struct WorkspaceVisitLog: Equatable, Sendable {
             .map { URL(fileURLWithPath: $0.path, isDirectory: true) }
     }
 
-    /// Drops the least useful entries once over capacity: fewest visits first,
-    /// oldest breaking ties, so a rarely-used folder goes before a habit.
-    private mutating func pruneIfNeeded() {
+    /// The paths among these that no longer lead anywhere.
+    ///
+    /// Only "no such file" counts. A folder that cannot be examined — permission
+    /// not granted, a server that does not answer — may well still be there, and
+    /// hiding it would make a working entry disappear.
+    ///
+    /// Touches the filesystem, so call it off the main thread. Stops early when the
+    /// enclosing `Task` is cancelled.
+    public static func missing(among paths: some Sequence<String>) -> Set<String> {
+        var missing: Set<String> = []
+        for path in paths {
+            if Task.isCancelled { break }
+            var info = stat()
+            guard stat(path, &info) != 0 else { continue }
+            if errno == ENOENT || errno == ENOTDIR { missing.insert(path) }
+        }
+        return missing
+    }
+
+    /// Drops the least useful entries once over capacity: folders that are gone
+    /// first, then fewest visits, oldest breaking ties, so a rarely-used folder goes
+    /// before a habit. The newest `recentReserve` folders are exempt.
+    private mutating func pruneIfNeeded(evictingFirst missing: Set<String> = []) {
         guard visits.count > Self.capacity else { return }
+        let reserved = Set(
+            visits.values
+                .filter { !missing.contains($0.path) }
+                .sorted { $0.lastVisited > $1.lastVisited }
+                .prefix(Self.recentReserve)
+                .map(\.path)
+        )
         let survivors = visits.values
             .sorted { lhs, rhs in
+                let (keepsLeft, keepsRight) = (reserved.contains(lhs.path), reserved.contains(rhs.path))
+                if keepsLeft != keepsRight { return keepsLeft }
+                let (goneLeft, goneRight) = (missing.contains(lhs.path), missing.contains(rhs.path))
+                if goneLeft != goneRight { return goneRight }
                 if lhs.count != rhs.count { return lhs.count > rhs.count }
                 return lhs.lastVisited > rhs.lastVisited
             }

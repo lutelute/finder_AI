@@ -74,6 +74,67 @@ struct WorkspaceVisitLogTests {
         #expect(log.all.count <= WorkspaceVisitLog.capacity)
         #expect(log.all.contains { $0.path == "/tmp/habit" })
     }
+
+    /// 2回以上開いたフォルダだけで満杯の履歴。実際にこの形で詰まっていた。
+    private func fullLog() -> WorkspaceVisitLog {
+        WorkspaceVisitLog(visits: (0..<WorkspaceVisitLog.capacity).map { i in
+            .init(path: "/tmp/old-\(i)", count: 2 + i % 5, lastVisited: t0.addingTimeInterval(Double(i)))
+        })
+    }
+
+    @Test("a full log still takes in a folder opened for the first time")
+    func fullLogAcceptsNewFolder() {
+        var log = fullLog()
+        let later = t0.addingTimeInterval(10_000)
+        log.record(url("/tmp/new"), now: later)
+
+        #expect(log.all.count == WorkspaceVisitLog.capacity)
+        #expect(log.recent(limit: 1).map(\.path) == ["/tmp/new"])
+
+        // It has to survive other folders being opened, or it can never become a habit.
+        for i in 0..<10 { log.record(url("/tmp/other-\(i)"), now: later.addingTimeInterval(Double(1 + i))) }
+        log.record(url("/tmp/new"), now: later.addingTimeInterval(100))
+        #expect(log.all.first { $0.path == "/tmp/new" }?.count == 2)
+    }
+
+    @Test("folders that are gone give up their place before ones that exist")
+    func missingFoldersAreEvictedFirst() {
+        var log = fullLog()
+        // The most-opened entry of all, but it no longer exists.
+        for _ in 0..<50 { log.record(url("/tmp/old-0"), now: t0.addingTimeInterval(5_000)) }
+        log.record(url("/tmp/new"), now: t0.addingTimeInterval(10_000), evictingFirst: ["/tmp/old-0"])
+
+        #expect(log.all.count == WorkspaceVisitLog.capacity)
+        #expect(!log.all.contains { $0.path == "/tmp/old-0" })
+        #expect(log.all.contains { $0.path == "/tmp/new" })
+    }
+
+    @Test("a missing folder keeps its record while there is room")
+    func missingFolderIsNotForgottenEarly() {
+        var log = WorkspaceVisitLog()
+        // An unmounted volume looks missing too, and comes back.
+        log.record(url("/Volumes/away"), now: t0)
+        log.record(url("/tmp/new"), now: t0.addingTimeInterval(1), evictingFirst: ["/Volumes/away"])
+        #expect(log.all.contains { $0.path == "/Volumes/away" })
+    }
+
+    @Test("only a path that is not there counts as missing")
+    func missingMeansNotThere() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("visits-\(UUID().uuidString)", isDirectory: true)
+        let locked = root.appendingPathComponent("locked", isDirectory: true)
+        let inside = locked.appendingPathComponent("inside", isDirectory: true)
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+
+        let gone = root.appendingPathComponent("gone").path
+        // `inside` cannot be examined, which is not the same as being gone.
+        #expect(WorkspaceVisitLog.missing(among: [root.path, inside.path, gone]) == [gone])
+    }
 }
 
 @Suite("Pins are the user's own order")

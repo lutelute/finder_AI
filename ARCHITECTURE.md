@@ -57,6 +57,8 @@ FinderAICore（UI非依存）
 
 File Providerや保護フォルダのmetadata問い合わせがAppKit起動を止めないよう、サイドバー作成時の`fileExists`と起動時のGitHub存在確認は行いません。実際の一覧取得エラーは通常状態としてUIに表示します。
 
+移動先の一覧が150ms以内に届かなければ、前のフォルダの一覧を片付けて「“名前”を読み込み中…」を出します（`scheduleStaleListingRemoval`）。パスと題名は押した瞬間に変わるので、前の一覧を残すと移動できていないように見えます。同じフォルダの読み直しでは片付けません。最初の一覧を待つあいだに中身が変わっても読み直さず、届いてから一度だけ読み直します（同期中のフォルダで、読み込みを捨て続けないため）。グループの編集は、定義をそのフォルダから読み終えるまで受け付けません（`canEditGroups`）。
+
 ## サイドバー
 
 5セクション（ピン留め／よく使う項目／場所／よく使うフォルダ／最近）を`NSTableView`のグループ行で表現します。`WorkspaceSidebarModel`が組み立てを担い、純粋なURL処理です。同一フォルダは最も優先度の高いセクションにだけ出します。
@@ -66,9 +68,9 @@ File Providerや保護フォルダのmetadata問い合わせがAppKit起動を�
 | ピン留め | `WorkspacePins`（UserDefaultsのパス配列） |
 | よく使う項目 | `FinderFavorites`がFinderの`FavoriteItems.sfl4`を読む |
 | 場所 | `mountedVolumeURLs` |
-| よく使う／最近 | `WorkspaceVisitLog`（訪問回数と最終訪問） |
+| よく使う／最近 | `WorkspaceVisitLog`（訪問回数と最終訪問。上限200件、うち新しい40件は回数によらず残す） |
 
-**Finderのよく使う項目とボリュームは必ずメインスレッド外で読みます。** bookmark解決はTCCに触れ、`mountedVolumeURLs`はネットワークボリュームを待ちます。どちらも起動経路に置けば`pathControl.url`と同じくウインドウを固めます。サイドバーはまずI/O不要な内容で描き、両者が揃ってから差し替えます。
+**Finderのよく使う項目とボリュームは必ずメインスレッド外で読みます。** bookmark解決はTCCに触れ、`mountedVolumeURLs`はネットワークボリュームを待ちます。どちらも起動経路に置けば`pathControl.url`と同じくウインドウを固めます。サイドバーはまずI/O不要な内容で描き、両者が揃ってから差し替えます。開いた履歴のうちもう無いフォルダも、同じくメインスレッド外で調べて（`WorkspaceVisitLog.missing`）隠します。「無い」と分かったものだけを隠し、権限や応答の問題で調べられないものは残します。履歴には残すので、外したボリュームは繋げば戻ります（履歴が満杯のときは、無いものから場所を譲ります）。
 
 `FavoriteItems.sfl4`はApple非公開の`NSKeyedArchiver`形式です。`SFLListItem`を持たない以上グラフを正しく辿れないため、`$objects`からbookmark blobを走査しています。読めなければ組み込みの場所へ落ちるだけで、エラーにはしません。
 
