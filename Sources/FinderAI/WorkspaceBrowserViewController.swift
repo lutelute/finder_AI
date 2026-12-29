@@ -1262,6 +1262,20 @@ final class WorkspaceBrowserViewController: NSViewController {
     /// 外での改名を追う見張り。フォルダごとに覚え直す。
     private var renameTracker = WorkspaceRenameTracker()
     private var listingTask: Task<Void, Never>?
+    /// `allItems`がどのフォルダの中身か。移動した直後は、まだ前のフォルダを指す。
+    private var listedDirectory: URL?
+    /// `itemGroups`をどのフォルダから読んだか。読めていなければ`nil`。
+    private var groupsDirectory: URL?
+    /// 読み込みが長引いたときに、前のフォルダの一覧を片付ける役。
+    private var staleListingTask: Task<Void, Never>?
+    /// 前の一覧を片付けて「読み込み中」を出しているあいだ`true`。
+    private var showsLoadingPlaceholder = false
+    /// 最初の一覧が届く前に、フォルダの中身が変わった。
+    private var needsReloadAfterListing = false
+    /// 一覧の読み方。遅いフォルダを試験で作るために差し替えられるようにしてある。
+    var readDirectory: @Sendable (URL, Bool) async throws -> [WorkspaceItem] = {
+        try WorkspaceDirectoryListing.contents(of: $0, showHiddenFiles: $1)
+    }
     private var cloudStatusTask: Task<Void, Never>?
     private var loadingIndicatorTask: Task<Void, Never>?
     private var filterTask: Task<Void, Never>?
@@ -1295,6 +1309,9 @@ final class WorkspaceBrowserViewController: NSViewController {
     private nonisolated(unsafe) var sessionsObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var folderColorObserver: (any NSObjectProtocol)?
     private var sidebarLoadTask: Task<Void, Never>?
+    private var visitCheckTask: Task<Void, Never>?
+    /// 開いた履歴のうち、もう存在しないフォルダ。サイドバーに出さない。
+    private var missingVisitPaths: Set<String> = []
     private nonisolated(unsafe) var volumeObservers: [any NSObjectProtocol] = []
     private nonisolated(unsafe) var focusObserver: (any NSObjectProtocol)?
     private var paneIsActive = true
@@ -1405,6 +1422,11 @@ final class WorkspaceBrowserViewController: NSViewController {
     }
     /// いま一覧に出ているもの。読み込みは非同期なので、待つ側が見るため。
     var displayedItemsForTesting: [WorkspaceItem] { displayedItems }
+    /// 一覧の中央に出ている文。出ていなければ`nil`。
+    var listingMessageForTesting: String? {
+        listingErrorLabel.isHidden ? nil : listingErrorLabel.stringValue
+    }
+    var statusTextForTesting: String { statusLabel.stringValue }
     /// その名前が何行目か。見出しがあると行番号と並びがずれる。
     func rowForTesting(named name: String) -> Int? {
         fileRows.indices.first { row in
@@ -3643,6 +3665,8 @@ final class WorkspaceBrowserViewController: NSViewController {
                 + cloud.map(\.url.path)
                 + volumes.map(\.path)
         )
+        // もう無いフォルダは、押しても「読み込めません」になるだけなので出さない。
+        let unlisted = claimed.union(missingVisitPaths)
 
         let sections = WorkspaceSidebarModel.sections(
             .init(
@@ -3654,8 +3678,8 @@ final class WorkspaceBrowserViewController: NSViewController {
                 volumes: unregisteredVolumes,
                 // サーバーのフォルダはネットワークの行から開くもの。「よく使う」「最近」に
                 // 重ねない（名前も`<ID>`の下で読めない）。
-                frequent: log.frequent(limit: 5, excluding: claimed).filter { !Self.isServerFolder($0) },
-                recent: log.recent(limit: 5, excluding: claimed).filter { !Self.isServerFolder($0) }
+                frequent: log.frequent(limit: 5, excluding: unlisted).filter { !Self.isServerFolder($0) },
+                recent: log.recent(limit: 5, excluding: unlisted).filter { !Self.isServerFolder($0) }
             ),
             home: Self.homeDirectory
         )
@@ -3732,6 +3756,7 @@ final class WorkspaceBrowserViewController: NSViewController {
     /// has NAS shares mounted, and either would freeze the window on the launch
     /// path exactly as `pathControl.url` used to.
     private func loadSidebarSources() {
+        refreshMissingVisits()
         sidebarLoadTask?.cancel()
         sidebarLoadTask = Task.detached(priority: .utility) { [weak self] in
             let favorites = FinderFavorites.directories()
@@ -3761,6 +3786,38 @@ final class WorkspaceBrowserViewController: NSViewController {
         self.volumes = volumes
         networkMounts = mounts
         cloudLocations = cloud
+        rebuildSidebar()
+    }
+
+    /// 開いた履歴のうち、もう無いフォルダを調べ直す。
+    ///
+    /// ボリュームの抜き差しでも呼ばれる。外したあいだだけ隠れ、繋げば戻る。
+    /// ファイルシステムに触れるので、ほかのサイドバーの材料と同じくメインの外で読む。
+    private func refreshMissingVisits() {
+        visitCheckTask?.cancel()
+        let paths = preferences.visitLog.all.map(\.path)
+        visitCheckTask = Task.detached(priority: .utility) { [weak self] in
+            let missing = WorkspaceVisitLog.missing(among: paths)
+            guard !Task.isCancelled else { return }
+            await self?.applyMissingVisits(missing)
+        }
+    }
+
+    private func applyMissingVisits(_ missing: Set<String>) {
+        guard missingVisitPaths != missing else { return }
+        missingVisitPaths = missing
+        rebuildSidebar()
+    }
+
+    /// 開いてみて分かったことを、履歴の見え方に反映する。
+    private func noteVisitedDirectory(_ directory: URL, exists: Bool) {
+        let path = directory.standardizedFileURL.path
+        guard missingVisitPaths.contains(path) == exists else { return }
+        if exists {
+            missingVisitPaths.remove(path)
+        } else {
+            missingVisitPaths.insert(path)
+        }
         rebuildSidebar()
     }
 
@@ -3842,7 +3899,7 @@ final class WorkspaceBrowserViewController: NSViewController {
     private func recordVisit(_ directory: URL) {
         var log = preferences.visitLog
         let before = sidebarRows
-        log.record(directory, now: Date())
+        log.record(directory, now: Date(), evictingFirst: missingVisitPaths)
         preferences.visitLog = log
 
         rebuildSidebar()
@@ -3855,6 +3912,13 @@ final class WorkspaceBrowserViewController: NSViewController {
             guard let self else { return }
             switch event {
             case .contentsChanged:
+                // まだ最初の一覧を待っているなら、読み直しは届いてからにする。
+                // 同期中のフォルダのように変わり続ける場所では、変わるたびに読み直すと
+                // 前の読み込みを捨て続けて、一覧がいつまでも出ない。
+                guard !self.isAwaitingListing else {
+                    self.needsReloadAfterListing = true
+                    return
+                }
                 // The folder changed underneath us; refresh without disturbing
                 // the user's selection or scroll position more than necessary.
                 let selected = self.selectedItems.first?.url
@@ -3961,14 +4025,14 @@ final class WorkspaceBrowserViewController: NSViewController {
         recursiveSearchIsTruncated = false
         let directory = navigator.currentDirectory
         let showHidden = preferences.showHiddenFiles
+        let readDirectory = readDirectory
+        needsReloadAfterListing = false
         beginLoadingIndicator()
+        scheduleStaleListingRemoval()
 
         listingTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let items = try WorkspaceDirectoryListing.contents(
-                    of: directory,
-                    showHiddenFiles: showHidden
-                )
+                let items = try await readDirectory(directory, showHidden)
                 // グループの定義は一覧と同じ往復で読む。小さなローカルファイルなので、
                 // クラウドキーと違って一覧を待たせない。
                 let groups = Result { try WorkspaceItemGroups.load(from: directory) }
@@ -4005,7 +4069,9 @@ final class WorkspaceBrowserViewController: NSViewController {
         presentNames: Set<String> = []
     ) {
         guard navigator.currentDirectory == directory else { return }
-        endLoadingIndicator()
+        finishListing(of: directory)
+        noteVisitedDirectory(directory, exists: true)
+        groupsDirectory = directory
         recursiveSearchErrorShown = false
         self.presentNames = presentNames
 
@@ -4037,6 +4103,76 @@ final class WorkspaceBrowserViewController: NSViewController {
         showHiddenButton.isHidden = !allHidden
         openSettingsButton.isHidden = true
         startCloudStatusRefresh(for: items, in: directory)
+        reloadIfChangedWhileListing()
+    }
+
+    /// 移動先の一覧がまだ届いていない。
+    private var isAwaitingListing: Bool { listedDirectory != navigator.currentDirectory }
+
+    /// 移動先がすぐに読めないとき、前のフォルダの一覧を片付ける。
+    ///
+    /// パスと題名は押した瞬間に変わるのに、一覧は届くまで前の中身のままだった。
+    /// OneDriveのように返事が遅い場所では「移動できていない」ように見え、しかも前の
+    /// フォルダの項目を触れてしまう。ふつうのフォルダは数ミリ秒で届くので、
+    /// すぐには消さない（毎回一瞬空になると、ちらついて見える）。
+    /// 同じフォルダの読み直しでは消さない。
+    private func scheduleStaleListingRemoval() {
+        staleListingTask?.cancel()
+        staleListingTask = nil
+        guard isAwaitingListing else { return }
+        if showsLoadingPlaceholder {
+            // もう片付いている。待つ相手の名前だけ替える。
+            showLoadingPlaceholder()
+            return
+        }
+        staleListingTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            self.removeStaleListing()
+        }
+    }
+
+    private func removeStaleListing() {
+        listedDirectory = nil
+        groupsDirectory = nil
+        showsLoadingPlaceholder = true
+        allItems = []
+        // グループの定義も前のフォルダのもの。残すと見出しだけが残る。
+        itemGroups = nil
+        itemGroupsError = nil
+        presentNames = []
+        // 配下検索の結果は移動先のものなので残す。
+        guard !usesRecursiveSearch else { return }
+        applyFilterAndSort()
+        showLoadingPlaceholder()
+    }
+
+    private func showLoadingPlaceholder() {
+        openSettingsButton.isHidden = true
+        showHiddenButton.isHidden = true
+        // カラム表示は、手前の列が読めるまま右に空の列が開く。上に文を重ねない。
+        guard effectiveViewMode != .column else {
+            listingErrorLabel.isHidden = true
+            return
+        }
+        let directory = navigator.currentDirectory
+        let name = directory.lastPathComponent.isEmpty ? directory.path : directory.lastPathComponent
+        listingErrorLabel.stringValue = "“\(name)”を読み込み中…"
+        listingErrorLabel.isHidden = false
+    }
+
+    private func finishListing(of directory: URL) {
+        endLoadingIndicator()
+        staleListingTask?.cancel()
+        staleListingTask = nil
+        showsLoadingPlaceholder = false
+        listedDirectory = directory
+    }
+
+    private func reloadIfChangedWhileListing() {
+        guard needsReloadAfterListing else { return }
+        pendingSelectionURL = selectedItems.first?.url
+        reloadContents()
     }
 
     /// クラウドバッジは一覧を出したあとで埋める。File Provider配下（OneDrive等）
@@ -4088,12 +4224,21 @@ final class WorkspaceBrowserViewController: NSViewController {
     /// ない" (issue #2).
     private func applyListingFailure(_ error: any Error, for directory: URL) {
         guard navigator.currentDirectory == directory else { return }
-        endLoadingIndicator()
+        finishListing(of: directory)
         recursiveSearchErrorShown = false
         allItems = []
+        // 前のフォルダのグループ定義を、読めなかったフォルダのものとして残さない。
+        groupsDirectory = nil
+        itemGroups = nil
+        itemGroupsError = nil
+        presentNames = []
         updateSearchResults()
 
         let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain,
+           nsError.code == NSFileReadNoSuchFileError || nsError.code == NSFileNoSuchFileError {
+            noteVisitedDirectory(directory, exists: false)
+        }
         let isPermission = nsError.domain == NSCocoaErrorDomain
             && nsError.code == NSFileReadNoPermissionError
         listingErrorLabel.stringValue = isPermission
@@ -4102,6 +4247,7 @@ final class WorkspaceBrowserViewController: NSViewController {
         listingErrorLabel.isHidden = false
         openSettingsButton.isHidden = !isPermission
         showHiddenButton.isHidden = true
+        reloadIfChangedWhileListing()
     }
 
     private func configureListingErrorState() {
@@ -4187,6 +4333,7 @@ final class WorkspaceBrowserViewController: NSViewController {
                 showHiddenButton.isHidden = true
                 recursiveSearchErrorShown = false
             }
+            if showsLoadingPlaceholder { showLoadingPlaceholder() }
         }
     }
 
@@ -4437,6 +4584,15 @@ final class WorkspaceBrowserViewController: NSViewController {
         actionName: String,
         _ change: (inout WorkspaceItemGroups) -> Void
     ) -> Bool {
+        // 手元の定義はまだ前のフォルダのもの。ここで保存すると、移動先にある定義を
+        // 前のフォルダの中身で上書きする。
+        guard groupsDirectory == navigator.currentDirectory else {
+            presentError(
+                title: "まだグループを変更できません",
+                message: "このフォルダの中身をまだ読めていません。一覧が出てから、もう一度操作してください。"
+            )
+            return false
+        }
         guard itemGroupsError == nil else {
             presentError(
                 title: "グループを変更できません",
@@ -4528,7 +4684,7 @@ final class WorkspaceBrowserViewController: NSViewController {
 
     /// 行末のクイック操作ボタンから、その1項目をグループへ追加／解除するメニューを開く。
     private func showQuickGroupMenu(for item: WorkspaceItem, row: Int, anchoredTo anchor: NSView) {
-        guard itemGroupsError == nil, item.relativePath == nil else { return }
+        guard canEditGroups, item.relativePath == nil else { return }
         let menu = NSMenu(title: "グループ")
         let existing = itemGroups?.groups ?? []
         let palette = WorkspaceGroupPalette.colors(for: itemGroups)
@@ -4606,7 +4762,7 @@ final class WorkspaceBrowserViewController: NSViewController {
     /// 「新しいグループ…」がその入口で、ここから作ればJSONを手で書かずに始められる。
     private func rebuildGroupSubmenus(for selection: [WorkspaceItem]) {
         let names = linkableNames(from: selection.map(\.url))
-        let canEdit = names != nil && itemGroupsError == nil
+        let canEdit = names != nil && canEditGroups
         let existing = itemGroups?.groups.map(\.name) ?? []
 
         addToGroupItem.isEnabled = canEdit
@@ -4698,7 +4854,7 @@ final class WorkspaceBrowserViewController: NSViewController {
     /// - Parameter groupName: 名前を渡すとその束だけ。`nil`なら全部の束。
     ///   地図の島の「見つからない N →」は、押した島のことを聞いている。
     func pruneMissingMembers(in groupName: String?) {
-        guard itemGroupsError == nil else { return }
+        guard canEditGroups else { return }
         var missing = itemGroups?.missingMembers(amongNames: presentNames) ?? [:]
         if let groupName {
             missing = missing.filter { $0.key == groupName }
@@ -4901,7 +5057,7 @@ final class WorkspaceBrowserViewController: NSViewController {
             keyEquivalent: ""
         )
         createEmpty.target = self
-        createEmpty.isEnabled = itemGroupsError == nil
+        createEmpty.isEnabled = canEditGroups
         menu.addItem(createEmpty)
 
         menu.addItem(.separator())
@@ -4979,7 +5135,7 @@ final class WorkspaceBrowserViewController: NSViewController {
     }
 
     @objc private func createEmptyGroup() {
-        guard itemGroupsError == nil else { return }
+        guard canEditGroups else { return }
         guard let name = askForGroupName(
             title: "新しいグループ",
             message: "このフォルダに作るグループの名前を入れてください。あとからフォルダをドラッグして入れられます。"
@@ -5027,6 +5183,12 @@ final class WorkspaceBrowserViewController: NSViewController {
 
     private func updateStatus() {
         updateNewGroupButton()
+        // まだ数えられない。「0項目」と出すと、空のフォルダに見える。
+        if showsLoadingPlaceholder, !usesRecursiveSearch {
+            statusLabel.stringValue = "読み込み中…"
+            onSelectionChange?()
+            return
+        }
         let selectedCount = selectedItems.count
         let prefix = usesRecursiveSearch ? "配下検索: " : ""
         let truncation = recursiveSearchIsTruncated ? "（上限5,000件）" : ""
@@ -5252,7 +5414,7 @@ final class WorkspaceBrowserViewController: NSViewController {
     }
 
     private func followRenameInGroups(from source: URL, to renamed: URL) {
-        guard itemGroupsError == nil, var groups = itemGroups else { return }
+        guard canEditGroups, var groups = itemGroups else { return }
         let parent = source.deletingLastPathComponent().standardizedFileURL
         guard parent == navigator.currentDirectory.standardizedFileURL else { return }
         let oldName = source.lastPathComponent
@@ -6068,7 +6230,7 @@ extension WorkspaceBrowserViewController: NSTableViewDataSource, NSTableViewDele
         // 見出しへのドロップはグループへの紐づけ。ファイルは動かないので.link — 見た目にも
         // 移動やコピーと違う矢印が出て、手が滑ってファイルを動かしたのではないと分かる。
         if isHeaderRow(row) {
-            guard itemGroupsError == nil, linkableNames(from: sources) != nil else { return [] }
+            guard canEditGroups, linkableNames(from: sources) != nil else { return [] }
             tableView.setDropRow(row, dropOperation: .on)
             return .link
         }
@@ -6381,7 +6543,7 @@ extension WorkspaceBrowserViewController: NSMenuItemValidation {
             menuItem.state = preferences.listGroupedOnly ? .on : .off
             return true
         case #selector(pruneMissingGroupMembers):
-            guard itemGroupsError == nil else { return false }
+            guard canEditGroups else { return false }
             return !(itemGroups?.missingMembers(amongNames: presentNames).isEmpty ?? true)
         case #selector(addSelectionToGroup(_:)):
             guard canEditGroupsForSelection,
@@ -6399,8 +6561,13 @@ extension WorkspaceBrowserViewController: NSMenuItemValidation {
         }
     }
 
+    /// 手元の定義が、いま見ているフォルダのもので、読めている。
+    var canEditGroups: Bool {
+        itemGroupsError == nil && groupsDirectory == navigator.currentDirectory
+    }
+
     private var canEditGroupsForSelection: Bool {
-        itemGroupsError == nil && linkableNames(from: selectedItems.map(\.url)) != nil
+        canEditGroups && linkableNames(from: selectedItems.map(\.url)) != nil
     }
 }
 
